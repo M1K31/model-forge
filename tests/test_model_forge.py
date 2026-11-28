@@ -77,3 +77,25 @@ def test_pipeline_dry_run(tmp_path: Path):
     modelfile_text = Path(res.modelfile_path).read_text(encoding="utf-8")
     assert "PolicyEngine" in modelfile_text
 
+
+
+def test_resolve_llama_cpp_dir_from_env(tmp_path, monkeypatch):
+    (tmp_path / "convert_hf_to_gguf.py").write_text("# stub")
+    monkeypatch.setenv("LLAMA_CPP_DIR", str(tmp_path))
+    p = ForgePipeline()
+    assert p.llama_cpp_dir == tmp_path.resolve()
+
+
+def test_resolve_llama_cpp_dir_absent(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLAMA_CPP_DIR", raising=False)
+    monkeypatch.setattr("model_forge.pipeline.Path.home", lambda: tmp_path)  # no llama.cpp anywhere
+    p = ForgePipeline(llama_cpp_dir=tmp_path / "nope")
+    assert p.llama_cpp_dir is None
+
+
+def test_default_quantize_missing_binary_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr("model_forge.pipeline.shutil.which", lambda _: None)
+    from model_forge.pipeline import _default_quantize
+    import pytest
+    with pytest.raises(RuntimeError):
+        _default_quantize(tmp_path, tmp_path / "a.f16.gguf", tmp_path / "a.gguf", "Q4_K_M")

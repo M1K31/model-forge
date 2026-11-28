@@ -38,6 +38,55 @@ class ForgeResult:
     error: Optional[str] = None
 
 
+def _default_convert(llama_cpp_dir: Path, src_dir: Path, out_f16: Path) -> None:
+    """Convert a HF model directory to an f16 GGUF via llama.cpp's converter."""
+    cmd = [
+        sys.executable,
+        str(Path(llama_cpp_dir) / "convert_hf_to_gguf.py"),
+        str(src_dir),
+        "--outfile",
+        str(out_f16),
+        "--outtype",
+        "f16",
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=1800)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"GGUF conversion failed (exit {exc.returncode})") from None
+    except FileNotFoundError:
+        raise RuntimeError("GGUF conversion failed: converter or interpreter not found") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("GGUF conversion timed out") from None
+
+
+def _default_quantize(llama_cpp_dir: Path, in_f16: Path, out_gguf: Path, quant: str) -> None:
+    """Quantize an f16 GGUF using llama.cpp's llama-quantize binary."""
+    base = Path(llama_cpp_dir)
+    binary: str | None = None
+    for cand in (base / "llama-quantize", base / "build" / "bin" / "llama-quantize"):
+        if cand.is_file():
+            binary = str(cand)
+            break
+    if binary is None:
+        binary = shutil.which("llama-quantize")
+    if binary is None:
+        raise RuntimeError("llama-quantize binary not found")
+    try:
+        subprocess.run(
+            [binary, str(in_f16), str(out_gguf), quant],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"GGUF quantization failed (exit {exc.returncode})") from None
+    except FileNotFoundError:
+        raise RuntimeError("GGUF quantization failed: binary not found") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("GGUF quantization timed out") from None
+
+
 class ForgePipeline:
     """Manages the full distillation, evaluation, and packaging pipeline."""
 
@@ -45,8 +94,15 @@ class ForgePipeline:
         self,
         heretic_dir: Path | str | None = None,
         private_key: ed25519.Ed25519PrivateKey | None = None,
+        *,
+        llama_cpp_dir: Path | str | None = None,
+        convert_fn: Any = None,
+        quantize_fn: Any = None,
     ):
         self.heretic_dir = self._resolve_heretic_dir(heretic_dir)
+        self.llama_cpp_dir = self._resolve_llama_cpp_dir(llama_cpp_dir)
+        self.convert_fn = convert_fn or _default_convert
+        self.quantize_fn = quantize_fn or _default_quantize
         self.private_key = private_key or ed25519.Ed25519PrivateKey.generate()
 
     def _resolve_heretic_dir(self, override: Path | str | None) -> Path | None:
@@ -65,6 +121,21 @@ class ForgePipeline:
             if c:
                 cp = Path(c)
                 if cp.is_dir() and (cp / "src" / "heretic" / "main.py").is_file():
+                    return cp.resolve()
+        return None
+
+    def _resolve_llama_cpp_dir(self, override: Path | str | None) -> Path | None:
+        candidates = [
+            override,
+            os.environ.get("LLAMA_CPP_DIR"),
+            Path("/Users/mikelsmart/GitHub/llama.cpp"),
+            Path(__file__).resolve().parents[2] / "llama.cpp",
+            Path.home() / "GitHub" / "llama.cpp",
+        ]
+        for c in candidates:
+            if c:
+                cp = Path(c)
+                if cp.is_dir() and (cp / "convert_hf_to_gguf.py").is_file():
                     return cp.resolve()
         return None
 
