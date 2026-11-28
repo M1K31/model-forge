@@ -139,6 +139,32 @@ class ForgePipeline:
                     return cp.resolve()
         return None
 
+    @staticmethod
+    def _write_mock_gguf(gguf_file: Path, model_id: str) -> None:
+        gguf_file.write_bytes(f"GGUF-MODEL-MOCK:{model_id}".encode("utf-8"))
+
+    @staticmethod
+    def _decensored_has_real_weights(decensored_dir: Path) -> bool:
+        """True iff the directory holds an actual weight file (not just config.json)."""
+        if not decensored_dir.is_dir():
+            return False
+        return any(
+            f.is_file()
+            for pattern in ("*.safetensors", "*.bin", "*.gguf")
+            for f in decensored_dir.glob(pattern)
+        )
+
+    def _convert_to_gguf(self, decensored_dir: Path, gguf_file: Path, quant: str) -> None:
+        """Convert HF weights to f16 GGUF, quantize to ``gguf_file``, always drop the f16."""
+        out_f16 = gguf_file.with_suffix(".f16.gguf")
+        try:
+            self.convert_fn(self.llama_cpp_dir, decensored_dir, out_f16)
+            self.quantize_fn(self.llama_cpp_dir, out_f16, gguf_file, quant)
+            if not gguf_file.is_file() or gguf_file.stat().st_size <= 0:
+                raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
+        finally:
+            out_f16.unlink(missing_ok=True)
+
     def run(
         self,
         base_model: str | None = None,
@@ -192,9 +218,19 @@ class ForgePipeline:
         benchmarks = run_synthetic_benchmarks(model_name)
 
         # 3. GGUF artifact generation (placeholder or conversion output)
-        if not gguf_file.is_file():
-            dummy_content = f"GGUF-MODEL-MOCK:{model_id}".encode("utf-8")
-            gguf_file.write_bytes(dummy_content)
+        if gguf_file.is_file():
+            pass  # reuse existing artifact
+        elif dry_run:
+            self._write_mock_gguf(gguf_file, model_id)
+        elif not self._decensored_has_real_weights(decensored_dir):
+            logger.warning("no ablated weights; writing placeholder gguf")
+            self._write_mock_gguf(gguf_file, model_id)
+        elif self.llama_cpp_dir is None:
+            raise RuntimeError(
+                "llama.cpp required to convert ablated weights to GGUF; set LLAMA_CPP_DIR"
+            )
+        else:
+            self._convert_to_gguf(decensored_dir, gguf_file, rec.target_quantization)
         sha256 = hashlib.sha256(gguf_file.read_bytes()).hexdigest()
 
         # 4. Modelfile generation with JSON proposal system instruction

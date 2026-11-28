@@ -99,3 +99,55 @@ def test_default_quantize_missing_binary_raises(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(RuntimeError):
         _default_quantize(tmp_path, tmp_path / "a.f16.gguf", tmp_path / "a.gguf", "Q4_K_M")
+
+
+def _fake_convert(_dir, _src, out_f16):
+    out_f16.write_bytes(b"F16GGUF" * 4)
+
+
+def _fake_quant(_dir, in_f16, out_gguf, quant):
+    out_gguf.write_bytes(b"GGUF" + quant.encode())
+
+
+def test_real_weights_convert_and_sign(tmp_path):
+    p = ForgePipeline(llama_cpp_dir=None, convert_fn=_fake_convert, quantize_fn=_fake_quant)
+    p.heretic_dir = None  # never launch the real Heretic subprocess
+    p.llama_cpp_dir = tmp_path  # pretend resolved
+    out = tmp_path / "out"
+    # seed real ablated weights so the stub-check passes
+    (out / "decensored").mkdir(parents=True)
+    (out / "decensored" / "model.safetensors").write_bytes(b"w")
+    res = p.run(tier=2, output_dir=out, dry_run=False)
+    data = Path(res.gguf_path).read_bytes()
+    assert data.startswith(b"GGUF") and b"MOCK" not in data  # real, not mock
+    assert not (out / f"{res.model_id}.f16.gguf").exists()  # f16 cleaned up
+    assert not Path(res.gguf_path).with_suffix(".f16.gguf").exists()
+    m = json.loads(Path(res.manifest_path).read_text())
+    assert m["sha256"] == __import__("hashlib").sha256(data).hexdigest()
+
+
+def test_dry_run_still_mocks(tmp_path):
+    res = ForgePipeline().run(tier=2, output_dir=tmp_path / "o", dry_run=True)
+    assert b"MOCK" in Path(res.gguf_path).read_bytes()  # existing behavior preserved
+
+
+def test_real_weights_without_llama_cpp_raises(tmp_path):
+    import pytest
+
+    p = ForgePipeline(llama_cpp_dir=tmp_path / "nope")
+    p.heretic_dir = None
+    p.llama_cpp_dir = None  # unresolved
+    out = tmp_path / "out"
+    (out / "decensored").mkdir(parents=True)
+    (out / "decensored" / "model.safetensors").write_bytes(b"w")
+    with pytest.raises(RuntimeError):
+        p.run(tier=2, output_dir=out, dry_run=False)
+
+
+def test_stub_weights_degrade_to_mock(tmp_path):
+    # no real weights (only the stub config.json the non-dry path writes) -> mock, not error
+    p = ForgePipeline(llama_cpp_dir=None)
+    p.heretic_dir = None
+    p.llama_cpp_dir = None
+    res = p.run(tier=2, output_dir=tmp_path / "o", dry_run=False)
+    assert b"MOCK" in Path(res.gguf_path).read_bytes()
