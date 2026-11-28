@@ -120,7 +120,6 @@ def test_real_weights_convert_and_sign(tmp_path):
     res = p.run(tier=2, output_dir=out, dry_run=False)
     data = Path(res.gguf_path).read_bytes()
     assert data.startswith(b"GGUF") and b"MOCK" not in data  # real, not mock
-    assert not (out / f"{res.model_id}.f16.gguf").exists()  # f16 cleaned up
     assert not Path(res.gguf_path).with_suffix(".f16.gguf").exists()
     m = json.loads(Path(res.manifest_path).read_text())
     assert m["sha256"] == __import__("hashlib").sha256(data).hexdigest()
@@ -140,7 +139,7 @@ def test_real_weights_without_llama_cpp_raises(tmp_path):
     out = tmp_path / "out"
     (out / "decensored").mkdir(parents=True)
     (out / "decensored" / "model.safetensors").write_bytes(b"w")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="LLAMA_CPP_DIR"):
         p.run(tier=2, output_dir=out, dry_run=False)
 
 
@@ -151,3 +150,51 @@ def test_stub_weights_degrade_to_mock(tmp_path):
     p.llama_cpp_dir = None
     res = p.run(tier=2, output_dir=tmp_path / "o", dry_run=False)
     assert b"MOCK" in Path(res.gguf_path).read_bytes()
+
+
+def _seeded_pipeline(tmp_path, convert_fn, quantize_fn):
+    p = ForgePipeline(llama_cpp_dir=None, convert_fn=convert_fn, quantize_fn=quantize_fn)
+    p.heretic_dir = None
+    p.llama_cpp_dir = tmp_path
+    out = tmp_path / "out"
+    (out / "decensored").mkdir(parents=True)
+    (out / "decensored" / "model.safetensors").write_bytes(b"w")
+    return p, out
+
+
+def test_empty_quantize_output_raises_and_leaves_no_gguf(tmp_path):
+    import pytest
+
+    def empty_quant(_dir, _in, out_gguf, _quant):
+        out_gguf.write_bytes(b"")
+
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, empty_quant)
+    with pytest.raises(RuntimeError):
+        p.run(tier=2, output_dir=out, dry_run=False)
+    assert not list(out.glob("*.gguf"))  # no gguf, no f16
+
+
+def test_failing_quantize_cleans_partial_and_f16(tmp_path):
+    import pytest
+
+    def bad_quant(_dir, _in, out_gguf, _quant):
+        out_gguf.write_bytes(b"TRUNC")
+        raise RuntimeError("boom")
+
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, bad_quant)
+    with pytest.raises(RuntimeError, match="boom"):
+        p.run(tier=2, output_dir=out, dry_run=False)
+    assert not list(out.glob("*.gguf"))
+
+
+def test_failing_convert_cleans_partial_f16(tmp_path):
+    import pytest
+
+    def bad_convert(_dir, _src, out_f16):
+        out_f16.write_bytes(b"partial")
+        raise RuntimeError("convert failed")
+
+    p, out = _seeded_pipeline(tmp_path, bad_convert, _fake_quant)
+    with pytest.raises(RuntimeError, match="convert failed"):
+        p.run(tier=2, output_dir=out, dry_run=False)
+    assert not list(out.glob("*.gguf"))

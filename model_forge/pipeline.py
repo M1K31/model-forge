@@ -162,6 +162,10 @@ class ForgePipeline:
             self.quantize_fn(self.llama_cpp_dir, out_f16, gguf_file, quant)
             if not gguf_file.is_file() or gguf_file.stat().st_size <= 0:
                 raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
+        except Exception:
+            # Never leave a partial artifact: the next run would reuse and sign it.
+            gguf_file.unlink(missing_ok=True)
+            raise
         finally:
             out_f16.unlink(missing_ok=True)
 
