@@ -217,8 +217,8 @@ def test_cli_build_forwards_llama_cpp_dir(monkeypatch):
     monkeypatch.setattr(
         sys, "argv", ["model-forge", "build", "--llama-cpp-dir", "/x", "--dry-run"]
     )
-    try:
+    import pytest
+
+    with pytest.raises(RuntimeError, match="stop-before-real-run"):
         cli.main()
-    except RuntimeError as exc:
-        assert "stop-before-real-run" in str(exc)
     assert captured.get("llama_cpp_dir") == "/x"
