@@ -198,3 +198,27 @@ def test_failing_convert_cleans_partial_f16(tmp_path):
     with pytest.raises(RuntimeError, match="convert failed"):
         p.run(tier=2, output_dir=out, dry_run=False)
     assert not list(out.glob("*.gguf"))
+
+
+def test_cli_build_forwards_llama_cpp_dir(monkeypatch):
+    import sys
+    from model_forge import cli
+
+    captured = {}
+
+    class FakePipeline:
+        def __init__(self, *args, **kwargs):
+            captured.update(kwargs)
+
+        def run(self, **kwargs):
+            raise RuntimeError("stop-before-real-run")
+
+    monkeypatch.setattr(cli, "ForgePipeline", FakePipeline)
+    monkeypatch.setattr(
+        sys, "argv", ["model-forge", "build", "--llama-cpp-dir", "/x", "--dry-run"]
+    )
+    try:
+        cli.main()
+    except RuntimeError as exc:
+        assert "stop-before-real-run" in str(exc)
+    assert captured.get("llama_cpp_dir") == "/x"
