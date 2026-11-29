@@ -262,3 +262,41 @@ def test_keyboard_interrupt_cleans_partial_and_f16(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         p.run(tier=2, output_dir=out, dry_run=False)
     assert not list(out.glob("*.gguf"))
+
+
+def test_failed_quantize_leaves_no_final_gguf(tmp_path):
+    import pytest
+
+    seen = {}
+
+    def partial_then_boom(_dir, _in, out_gguf, _quant):
+        seen["out"] = out_gguf
+        out_gguf.write_bytes(b"PARTIAL")
+        raise RuntimeError("boom")
+
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, partial_then_boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        p.run(tier=2, output_dir=out, dry_run=False)
+    final = [f for f in out.glob("*.gguf")]
+    assert final == []  # neither final nor temp/f16 left behind
+    # the quantizer must never have been handed the final path
+    assert ".partial-" in seen["out"].name
+    assert not (out / seen["out"].name.split(".partial-")[0]).exists()
+
+
+def test_atomic_publish_only_complete_file(tmp_path):
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, _fake_quant)
+    seen = {}
+
+    def spying_quant(d, i, out_gguf, q):
+        seen["target"] = out_gguf
+        _fake_quant(d, i, out_gguf, q)
+
+    p.quantize_fn = spying_quant
+    p.run(tier=2, output_dir=out, dry_run=False)
+    ggufs = list(out.glob("*.gguf"))
+    assert len(ggufs) == 1
+    final = ggufs[0]
+    assert final.read_bytes().startswith(b"GGUF")
+    assert seen["target"] != final  # quantized to temp, then published
+    assert not list(out.glob("*.partial-*"))

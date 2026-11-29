@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -169,17 +170,24 @@ class ForgePipeline:
     def _convert_to_gguf(self, decensored_dir: Path, gguf_file: Path, quant: str) -> None:
         """Convert HF weights to f16 GGUF, quantize to ``gguf_file``, always drop the f16."""
         out_f16 = gguf_file.with_suffix(".f16.gguf")
+        # Quantize to a unique temp file in the SAME directory, validate it, then publish with an
+        # atomic os.replace. gguf_file therefore only ever exists complete: a hard kill (SIGKILL/OOM)
+        # leaves at worst a *.partial-*.gguf the reuse guard never reads, and a failed or concurrent
+        # build can never clobber or half-write the final path another build may have published.
+        tmp_out = gguf_file.with_name(f"{gguf_file.name}.partial-{os.getpid()}-{uuid.uuid4().hex}.gguf")
         try:
             self.convert_fn(self.llama_cpp_dir, decensored_dir, out_f16)
-            self.quantize_fn(self.llama_cpp_dir, out_f16, gguf_file, quant)
-            if not gguf_file.is_file() or gguf_file.stat().st_size <= 0:
+            self.quantize_fn(self.llama_cpp_dir, out_f16, tmp_out, quant)
+            if not tmp_out.is_file() or tmp_out.stat().st_size <= 0:
                 raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
+            os.replace(tmp_out, gguf_file)
         except BaseException:
-            # Never leave (incl. Ctrl-C/SystemExit) a partial artifact: the next run would reuse and sign it.
-            gguf_file.unlink(missing_ok=True)
+            # Incl. Ctrl-C/SystemExit: drop only our own temp, never the final path.
+            tmp_out.unlink(missing_ok=True)
             raise
         finally:
             out_f16.unlink(missing_ok=True)
+            tmp_out.unlink(missing_ok=True)
 
     def run(
         self,
