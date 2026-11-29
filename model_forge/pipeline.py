@@ -12,7 +12,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Callable, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -22,6 +22,15 @@ from .modelfile import write_modelfile
 from .tier_selector import get_recommendation_for_tier
 
 logger = logging.getLogger("model_forge.pipeline")
+
+# Prefix written into placeholder (mock) GGUFs; a file starting with it is never genuine.
+_MOCK_GGUF_MAGIC = b"GGUF-MODEL-MOCK:"
+
+# Fallback llama.cpp locations (after the explicit override and $LLAMA_CPP_DIR).
+_LLAMA_CPP_FALLBACKS: tuple[Path, ...] = (
+    Path(__file__).resolve().parents[2] / "llama.cpp",
+    Path.home() / "GitHub" / "llama.cpp",
+)
 
 
 @dataclass
@@ -96,8 +105,8 @@ class ForgePipeline:
         private_key: ed25519.Ed25519PrivateKey | None = None,
         *,
         llama_cpp_dir: Path | str | None = None,
-        convert_fn: Any = None,
-        quantize_fn: Any = None,
+        convert_fn: Callable[..., None] | None = None,
+        quantize_fn: Callable[..., None] | None = None,
     ):
         self.heretic_dir = self._resolve_heretic_dir(heretic_dir)
         self.llama_cpp_dir = self._resolve_llama_cpp_dir(llama_cpp_dir)
@@ -128,9 +137,7 @@ class ForgePipeline:
         candidates = [
             override,
             os.environ.get("LLAMA_CPP_DIR"),
-            Path("/Users/mikelsmart/GitHub/llama.cpp"),
-            Path(__file__).resolve().parents[2] / "llama.cpp",
-            Path.home() / "GitHub" / "llama.cpp",
+            *_LLAMA_CPP_FALLBACKS,
         ]
         for c in candidates:
             if c:
@@ -141,7 +148,12 @@ class ForgePipeline:
 
     @staticmethod
     def _write_mock_gguf(gguf_file: Path, model_id: str) -> None:
-        gguf_file.write_bytes(f"GGUF-MODEL-MOCK:{model_id}".encode("utf-8"))
+        gguf_file.write_bytes(_MOCK_GGUF_MAGIC + model_id.encode("utf-8"))
+
+    @staticmethod
+    def _is_mock_gguf(gguf_file: Path) -> bool:
+        with gguf_file.open("rb") as fh:
+            return fh.read(len(_MOCK_GGUF_MAGIC)) == _MOCK_GGUF_MAGIC
 
     @staticmethod
     def _decensored_has_real_weights(decensored_dir: Path) -> bool:
@@ -162,8 +174,8 @@ class ForgePipeline:
             self.quantize_fn(self.llama_cpp_dir, out_f16, gguf_file, quant)
             if not gguf_file.is_file() or gguf_file.stat().st_size <= 0:
                 raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
-        except Exception:
-            # Never leave a partial artifact: the next run would reuse and sign it.
+        except BaseException:
+            # Never leave (incl. Ctrl-C/SystemExit) a partial artifact: the next run would reuse and sign it.
             gguf_file.unlink(missing_ok=True)
             raise
         finally:
@@ -222,8 +234,8 @@ class ForgePipeline:
         benchmarks = run_synthetic_benchmarks(model_name)
 
         # 3. GGUF artifact generation (placeholder or conversion output)
-        if gguf_file.is_file():
-            pass  # reuse existing artifact
+        if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):
+            pass  # reuse genuine existing artifact (never a mock placeholder)
         elif dry_run:
             self._write_mock_gguf(gguf_file, model_id)
         elif not self._decensored_has_real_weights(decensored_dir):

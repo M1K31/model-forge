@@ -88,7 +88,7 @@ def test_resolve_llama_cpp_dir_from_env(tmp_path, monkeypatch):
 
 def test_resolve_llama_cpp_dir_absent(tmp_path, monkeypatch):
     monkeypatch.delenv("LLAMA_CPP_DIR", raising=False)
-    monkeypatch.setattr("model_forge.pipeline.Path.home", lambda: tmp_path)  # no llama.cpp anywhere
+    monkeypatch.setattr("model_forge.pipeline._LLAMA_CPP_FALLBACKS", ())  # hermetic: no fallbacks
     p = ForgePipeline(llama_cpp_dir=tmp_path / "nope")
     assert p.llama_cpp_dir is None
 
@@ -222,3 +222,43 @@ def test_cli_build_forwards_llama_cpp_dir(monkeypatch):
     with pytest.raises(RuntimeError, match="stop-before-real-run"):
         cli.main()
     assert captured.get("llama_cpp_dir") == "/x"
+
+
+def test_real_build_does_not_reuse_prior_mock_gguf(tmp_path):
+    out = tmp_path / "out"
+    ForgePipeline().run(tier=2, output_dir=out, dry_run=True)  # leaves a MOCK gguf
+    assert Path(next(out.glob("*.gguf"))).read_bytes().startswith(b"GGUF-MODEL-MOCK:")
+    (out / "decensored" / "model.safetensors").write_bytes(b"w")
+    p = ForgePipeline(llama_cpp_dir=None, convert_fn=_fake_convert, quantize_fn=_fake_quant)
+    p.heretic_dir = None
+    p.llama_cpp_dir = tmp_path
+    res = p.run(tier=2, output_dir=out, dry_run=False)
+    data = Path(res.gguf_path).read_bytes()
+    assert not data.startswith(b"GGUF-MODEL-MOCK:")
+    m = json.loads(Path(res.manifest_path).read_text())
+    assert m["sha256"] == __import__("hashlib").sha256(data).hexdigest()
+
+
+def test_genuine_gguf_still_reused(tmp_path):
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, _fake_quant)
+    first = p.run(tier=2, output_dir=out, dry_run=False)
+
+    def boom(*_a, **_k):
+        raise AssertionError("must not reconvert")
+
+    p.convert_fn = boom
+    second = p.run(tier=2, output_dir=out, dry_run=False)
+    assert Path(second.gguf_path).read_bytes() == Path(first.gguf_path).read_bytes()
+
+
+def test_keyboard_interrupt_cleans_partial_and_f16(tmp_path):
+    import pytest
+
+    def interrupted_quant(_dir, _in, out_gguf, _quant):
+        out_gguf.write_bytes(b"TRUNC")
+        raise KeyboardInterrupt
+
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, interrupted_quant)
+    with pytest.raises(KeyboardInterrupt):
+        p.run(tier=2, output_dir=out, dry_run=False)
+    assert not list(out.glob("*.gguf"))
