@@ -85,7 +85,7 @@ model-forge build \
 ```
 
 > [!NOTE]
-> **GGUF Conversion Roadmap Status**: In the current v0.1.0 release, automated GGUF conversion directly within `model-forge build` is an active milestone ([FORGE-02](todos_changelog.md)). For production deployments without pre-converted weights, ablated PyTorch weights in `decensored/` should be converted using `llama.cpp`'s `convert_hf_to_gguf.py` and quantized via `quantize` before importing into Ollama.
+> **GGUF Conversion Status**: As of v0.2.0, automated GGUF conversion is implemented in `model-forge build` ([FORGE-02](todos_changelog.md)). It requires a llama.cpp checkout, resolved from `--llama-cpp-dir`, then `$LLAMA_CPP_DIR`, then autodetect. Without a resolvable llama.cpp: a `--dry-run` build, or a run whose ablation produced no real weights (stub only), uses the mock path (the latter with a warning). A build that produced real ablated weights fails with a clear `RuntimeError` telling you to set `LLAMA_CPP_DIR` or pass `--llama-cpp-dir`; it does not silently mock. You can instead convert the weights in `decensored/` manually with `llama.cpp`'s `convert_hf_to_gguf.py` and quantize with `llama-quantize` before importing into Ollama.
 
 ### Pipeline Output Artifacts
 

@@ -10,9 +10,10 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Callable, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -22,6 +23,15 @@ from .modelfile import write_modelfile
 from .tier_selector import get_recommendation_for_tier
 
 logger = logging.getLogger("model_forge.pipeline")
+
+# Prefix written into placeholder (mock) GGUFs; a file starting with it is never genuine.
+_MOCK_GGUF_MAGIC = b"GGUF-MODEL-MOCK:"
+
+# Fallback llama.cpp locations (after the explicit override and $LLAMA_CPP_DIR).
+_LLAMA_CPP_FALLBACKS: tuple[Path, ...] = (
+    Path(__file__).resolve().parents[2] / "llama.cpp",
+    Path.home() / "GitHub" / "llama.cpp",
+)
 
 
 @dataclass
@@ -38,6 +48,55 @@ class ForgeResult:
     error: Optional[str] = None
 
 
+def _default_convert(llama_cpp_dir: Path, src_dir: Path, out_f16: Path) -> None:
+    """Convert a HF model directory to an f16 GGUF via llama.cpp's converter."""
+    cmd = [
+        sys.executable,
+        str(Path(llama_cpp_dir) / "convert_hf_to_gguf.py"),
+        str(src_dir),
+        "--outfile",
+        str(out_f16),
+        "--outtype",
+        "f16",
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=1800)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"GGUF conversion failed (exit {exc.returncode})") from None
+    except FileNotFoundError:
+        raise RuntimeError("GGUF conversion failed: converter or interpreter not found") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("GGUF conversion timed out") from None
+
+
+def _default_quantize(llama_cpp_dir: Path, in_f16: Path, out_gguf: Path, quant: str) -> None:
+    """Quantize an f16 GGUF using llama.cpp's llama-quantize binary."""
+    base = Path(llama_cpp_dir)
+    binary: str | None = None
+    for cand in (base / "llama-quantize", base / "build" / "bin" / "llama-quantize"):
+        if cand.is_file():
+            binary = str(cand)
+            break
+    if binary is None:
+        binary = shutil.which("llama-quantize")
+    if binary is None:
+        raise RuntimeError("llama-quantize binary not found")
+    try:
+        subprocess.run(
+            [binary, str(in_f16), str(out_gguf), quant],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"GGUF quantization failed (exit {exc.returncode})") from None
+    except FileNotFoundError:
+        raise RuntimeError("GGUF quantization failed: binary not found") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("GGUF quantization timed out") from None
+
+
 class ForgePipeline:
     """Manages the full distillation, evaluation, and packaging pipeline."""
 
@@ -45,8 +104,15 @@ class ForgePipeline:
         self,
         heretic_dir: Path | str | None = None,
         private_key: ed25519.Ed25519PrivateKey | None = None,
+        *,
+        llama_cpp_dir: Path | str | None = None,
+        convert_fn: Callable[..., None] | None = None,
+        quantize_fn: Callable[..., None] | None = None,
     ):
         self.heretic_dir = self._resolve_heretic_dir(heretic_dir)
+        self.llama_cpp_dir = self._resolve_llama_cpp_dir(llama_cpp_dir)
+        self.convert_fn = convert_fn or _default_convert
+        self.quantize_fn = quantize_fn or _default_quantize
         self.private_key = private_key or ed25519.Ed25519PrivateKey.generate()
 
     def _resolve_heretic_dir(self, override: Path | str | None) -> Path | None:
@@ -67,6 +133,61 @@ class ForgePipeline:
                 if cp.is_dir() and (cp / "src" / "heretic" / "main.py").is_file():
                     return cp.resolve()
         return None
+
+    def _resolve_llama_cpp_dir(self, override: Path | str | None) -> Path | None:
+        candidates = [
+            override,
+            os.environ.get("LLAMA_CPP_DIR"),
+            *_LLAMA_CPP_FALLBACKS,
+        ]
+        for c in candidates:
+            if c:
+                cp = Path(c)
+                if cp.is_dir() and (cp / "convert_hf_to_gguf.py").is_file():
+                    return cp.resolve()
+        return None
+
+    @staticmethod
+    def _write_mock_gguf(gguf_file: Path, model_id: str) -> None:
+        gguf_file.write_bytes(_MOCK_GGUF_MAGIC + model_id.encode("utf-8"))
+
+    @staticmethod
+    def _is_mock_gguf(gguf_file: Path) -> bool:
+        with gguf_file.open("rb") as fh:
+            return fh.read(len(_MOCK_GGUF_MAGIC)) == _MOCK_GGUF_MAGIC
+
+    @staticmethod
+    def _decensored_has_real_weights(decensored_dir: Path) -> bool:
+        """True iff the directory holds an actual weight file (not just config.json)."""
+        if not decensored_dir.is_dir():
+            return False
+        return any(
+            f.is_file()
+            for pattern in ("*.safetensors", "*.bin", "*.gguf")
+            for f in decensored_dir.glob(pattern)
+        )
+
+    def _convert_to_gguf(self, decensored_dir: Path, gguf_file: Path, quant: str) -> None:
+        """Convert HF weights to f16 GGUF, quantize to ``gguf_file``, always drop the f16."""
+        out_f16 = gguf_file.with_suffix(".f16.gguf")
+        # Quantize to a unique temp file in the SAME directory, validate it, then publish with an
+        # atomic os.replace. gguf_file therefore only ever exists complete: a hard kill (SIGKILL/OOM)
+        # leaves at worst a *.partial-*.gguf the reuse guard never reads, and a failed or concurrent
+        # build can never clobber or half-write the final path another build may have published.
+        tmp_out = gguf_file.with_name(f"{gguf_file.name}.partial-{os.getpid()}-{uuid.uuid4().hex}.gguf")
+        try:
+            self.convert_fn(self.llama_cpp_dir, decensored_dir, out_f16)
+            self.quantize_fn(self.llama_cpp_dir, out_f16, tmp_out, quant)
+            if not tmp_out.is_file() or tmp_out.stat().st_size <= 0:
+                raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
+            os.replace(tmp_out, gguf_file)
+        except BaseException:
+            # Incl. Ctrl-C/SystemExit: drop only our own temp, never the final path.
+            tmp_out.unlink(missing_ok=True)
+            raise
+        finally:
+            out_f16.unlink(missing_ok=True)
+            tmp_out.unlink(missing_ok=True)
 
     def run(
         self,
@@ -121,9 +242,19 @@ class ForgePipeline:
         benchmarks = run_synthetic_benchmarks(model_name)
 
         # 3. GGUF artifact generation (placeholder or conversion output)
-        if not gguf_file.is_file():
-            dummy_content = f"GGUF-MODEL-MOCK:{model_id}".encode("utf-8")
-            gguf_file.write_bytes(dummy_content)
+        if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):
+            pass  # reuse genuine existing artifact (never a mock placeholder)
+        elif dry_run:
+            self._write_mock_gguf(gguf_file, model_id)
+        elif not self._decensored_has_real_weights(decensored_dir):
+            logger.warning("no ablated weights; writing placeholder gguf")
+            self._write_mock_gguf(gguf_file, model_id)
+        elif self.llama_cpp_dir is None:
+            raise RuntimeError(
+                "llama.cpp required to convert ablated weights to GGUF; set LLAMA_CPP_DIR"
+            )
+        else:
+            self._convert_to_gguf(decensored_dir, gguf_file, rec.target_quantization)
         sha256 = hashlib.sha256(gguf_file.read_bytes()).hexdigest()
 
         # 4. Modelfile generation with JSON proposal system instruction
