@@ -21,6 +21,7 @@ def main() -> None:
     build_p.add_argument("--model", default=None, help="Base model ID (defaults to tier recommendation)")
     build_p.add_argument("--tier", type=int, default=2, choices=[0, 1, 2, 3], help="Target hardware tier (default: 2)")
     build_p.add_argument("--out", default=None, help="Output destination folder")
+    build_p.add_argument("--llama-cpp-dir", default=None, help="Path to a llama.cpp checkout (else $LLAMA_CPP_DIR or autodetect)")
     build_p.add_argument("--dry-run", action="store_true", help="Simulate pipeline without running full GPU ablation")
 
     rec_p = sub.add_parser("recommend", help="Recommend base model and settings for given hardware specs")
@@ -44,7 +45,7 @@ def main() -> None:
         print("=" * 60)
         sys.exit(0)
     elif args.command == "build":
-        pipeline = ForgePipeline()
+        pipeline = ForgePipeline(llama_cpp_dir=args.llama_cpp_dir)
         res = pipeline.run(
             base_model=args.model,
             tier=args.tier,

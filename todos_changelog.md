@@ -12,7 +12,7 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 
 ### Core Engine & Subprocess Orchestration
 - [ ] **FORGE-01: Upstream Non-Interactive Heretic Contribution**: Upstream PR to Heretic repository providing first-class `--non-interactive` flag and `--save-path` configuration to prevent interactive prompts on completion.
-- [ ] **FORGE-02: Automated GGUF Conversion Tooling**: Direct integration with `llama.cpp`'s `convert_hf_to_gguf.py` and quantization binaries (`quantize`) to automate the transition from ablated FP16 PyTorch weights to multi-tier GGUF (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
+- [x] **FORGE-02: Automated GGUF Conversion Tooling**: Direct integration with `llama.cpp`'s `convert_hf_to_gguf.py` and quantization binaries (`quantize`) to automate the transition from ablated FP16 PyTorch weights to multi-tier GGUF (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
 - [ ] **FORGE-03: SkyPilot Remote Cloud Offloading**: SkyPilot task definition (`sky/heretic.yaml`) allowing compute-heavy T3 models (14B–70B) to train on spot GPU instances (RunPod, Lambda Labs) and synchronize signed `.gguf` weights back to the local ecosystem hub.
 - [ ] **FORGE-04: Direct Ollama Management API**: Automate model registration via Ollama's REST API (`POST /api/create`) upon pipeline completion, eliminating manual terminal interaction.
 
@@ -30,6 +30,12 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 ---
 
 ## 2. Release History & Changelog
+
+### v0.2.0 — Automated GGUF Conversion (2026-11-28)
+
+- **FORGE-02**: `model-forge build` now converts ablated weights to GGUF using a resolved llama.cpp checkout (`--llama-cpp-dir`, `$LLAMA_CPP_DIR`, or autodetect).
+- The mock path is preserved for `--dry-run` and stub-weight runs.
+- Partial artifacts (f16 and partial GGUF) are removed when conversion or quantization fails.
 
 ### v0.1.0 — Initial Standalone Release (2026-11-23)
 
