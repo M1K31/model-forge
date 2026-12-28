@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -13,14 +14,14 @@ import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from .benchmarks import BenchmarkResults, run_synthetic_benchmarks
 from .manifest import ModelProvenanceManifest, sign_manifest
 from .modelfile import write_modelfile
-from .tier_selector import get_recommendation_for_tier
+from .tier_selector import TierRecommendation, get_recommendation_for_tier
 
 logger = logging.getLogger("model_forge.pipeline")
 
@@ -32,6 +33,37 @@ _LLAMA_CPP_FALLBACKS: tuple[Path, ...] = (
     Path(__file__).resolve().parents[2] / "llama.cpp",
     Path.home() / "GitHub" / "llama.cpp",
 )
+
+
+@contextlib.contextmanager
+def _only_build_in(out: Path) -> Iterator[None]:
+    """Hold ``out`` for one build, so its weights, hash and manifest always belong together.
+
+    The system releases the lock when the process ends, however it ends.
+    """
+    with (out / ".build.lock").open("a+b") as fh:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError(
+                f"another build is using {out}; wait for it to finish or choose another output folder"
+            ) from None
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 @dataclass
@@ -169,12 +201,14 @@ class ForgePipeline:
 
     def _convert_to_gguf(self, decensored_dir: Path, gguf_file: Path, quant: str) -> None:
         """Convert HF weights to f16 GGUF, quantize to ``gguf_file``, always drop the f16."""
-        out_f16 = gguf_file.with_suffix(".f16.gguf")
         # Quantize to a unique temp file in the SAME directory, validate it, then publish with an
         # atomic os.replace. gguf_file therefore only ever exists complete: a hard kill (SIGKILL/OOM)
         # leaves at worst a *.partial-*.gguf the reuse guard never reads, and a failed or concurrent
         # build can never clobber or half-write the final path another build may have published.
-        tmp_out = gguf_file.with_name(f"{gguf_file.name}.partial-{os.getpid()}-{uuid.uuid4().hex}.gguf")
+        # The f16 intermediate is named the same way, so a build only ever deletes its own.
+        partial = f"{gguf_file.name}.partial-{os.getpid()}-{uuid.uuid4().hex}"
+        tmp_out = gguf_file.with_name(f"{partial}.gguf")
+        out_f16 = gguf_file.with_name(f"{partial}.f16.gguf")
         try:
             self.convert_fn(self.llama_cpp_dir, decensored_dir, out_f16)
             self.quantize_fn(self.llama_cpp_dir, out_f16, tmp_out, quant)
@@ -204,7 +238,12 @@ class ForgePipeline:
 
         out = Path(output_dir or Path("./dist") / model_id).resolve()
         out.mkdir(parents=True, exist_ok=True)
+        with _only_build_in(out):
+            return self._build(out, rec, model_name, model_id, tier, dry_run)
 
+    def _build(
+        self, out: Path, rec: TierRecommendation, model_name: str, model_id: str, tier: int, dry_run: bool
+    ) -> ForgeResult:
         decensored_dir = out / "decensored"
         gguf_file = out / f"{model_id}.{rec.target_quantization}.gguf"
         modelfile = out / "Modelfile"

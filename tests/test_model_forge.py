@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -300,3 +301,38 @@ def test_atomic_publish_only_complete_file(tmp_path):
     assert final.read_bytes().startswith(b"GGUF")
     assert seen["target"] != final  # quantized to temp, then published
     assert not list(out.glob("*.partial-*"))
+
+
+def test_two_builds_cannot_share_an_output_folder(tmp_path):
+    import pytest
+
+    p, out = _seeded_pipeline(tmp_path, _fake_convert, _fake_quant)
+
+    def quant_while_another_build_starts(d, i, out_gguf, q):
+        with pytest.raises(RuntimeError, match="another build is using"):
+            ForgePipeline().run(tier=2, output_dir=out, dry_run=True)
+        _fake_quant(d, i, out_gguf, q)
+
+    p.quantize_fn = quant_while_another_build_starts
+    res = p.run(tier=2, output_dir=out, dry_run=False)
+    data = Path(res.gguf_path).read_bytes()
+    assert json.loads(Path(res.manifest_path).read_text())["sha256"] == hashlib.sha256(data).hexdigest()
+    # the folder is free again
+    p.quantize_fn = _fake_quant
+    p.run(tier=2, output_dir=out, dry_run=False)
+
+
+def test_failed_build_frees_the_folder_and_f16_name_is_its_own(tmp_path):
+    import pytest
+
+    names = []
+
+    def failing_convert(_dir, _src, out_f16):
+        names.append(out_f16.name)
+        raise RuntimeError("convert failed")
+
+    p, out = _seeded_pipeline(tmp_path, failing_convert, _fake_quant)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="convert failed"):
+            p.run(tier=2, output_dir=out, dry_run=False)
+    assert len(set(names)) == 2

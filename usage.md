@@ -100,6 +100,8 @@ Upon successful completion, the output directory contains:
 └── provenance.json            # Ed25519-signed manifest & eval scores
 ```
 
+Only one build can use an output directory at a time; a second one stops with an error. The empty `.build.lock` file left there is part of that check and can be ignored.
+
 ---
 
 ## 4. Ollama Deployment & Registration
