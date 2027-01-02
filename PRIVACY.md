@@ -11,7 +11,7 @@
 `model-forge` operates strictly as a **local-first build tool**. It contains no background daemons, network analytics, advertising trackers, or telemetry beacons.
 
 - **Local Execution**: All model distillation, tensor manipulation, benchmark execution, and GGUF conversions take place entirely on local hardware (or administrator-configured private compute nodes).
-- **No Data Uploads**: Prompts, steering vectors, and evaluation benchmark transcripts are stored strictly on local disk within your configured output directory. They are never transmitted to third parties or remote cloud endpoints without explicit administrative action.
+- **No Data Uploads**: Prompts, steering vectors, and evaluation benchmark transcripts are stored strictly on local disk within your configured output directory. They are never transmitted to third parties or remote cloud endpoints without explicit administrative action. `build --register` sends the finished model only to the Ollama server you configured, by default the one on your own computer.
 
 ---
 

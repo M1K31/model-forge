@@ -7,6 +7,7 @@ import os
 import sys
 
 from .keys import check_package, create_key, load_key, public_key_b64
+from .ollama import register_package, server_url
 from .pipeline import ForgePipeline
 from .tier_selector import get_recommendation_for_tier, select_tier
 
@@ -33,6 +34,9 @@ def main() -> None:
     build_p.add_argument("--trials", type=int, default=None, help="Number of Heretic trials (default: Heretic's own, 100)")
 
     build_p.add_argument("--key-path", default=os.environ.get("MODEL_FORGE_KEY"), help="Signing key made with keygen (else $MODEL_FORGE_KEY, else a throwaway key)")
+
+    build_p.add_argument("--register", action="store_true", help="Create the finished model in Ollama")
+    build_p.add_argument("--ollama-url", default=None, help="Ollama server for --register (else $OLLAMA_HOST, else this computer)")
 
     keygen_p = sub.add_parser("keygen", help="Create a key for signing manifests")
     keygen_p.add_argument("key_path", help="Where to save the private key; the public key goes next to it")
@@ -80,7 +84,11 @@ def main() -> None:
             sys.exit(f"model-forge: NOT VERIFIED: {exc}")
         print(f"VERIFIED: {manifest['model_id']} (from {manifest['base_model']}, {manifest['method']})")
     elif args.command == "build":
+        if args.register and args.dry_run:
+            sys.exit("model-forge: a dry run has no model to register")
         try:
+            if args.register:
+                server_url(args.ollama_url)  # a wrong address should fail now, not after hours
             private_key = load_key(args.key_path) if args.key_path else None
         except RuntimeError as exc:
             sys.exit(f"model-forge: {exc}")
@@ -117,6 +125,11 @@ def main() -> None:
         else:
             print(f"Status:         {'SUCCESS' if res.success else 'FAILED'}")
         print("=" * 60)
+        if args.register:
+            try:
+                print(f"Registered in Ollama: {register_package(res.out_dir, args.ollama_url)}")
+            except RuntimeError as exc:
+                sys.exit(f"model-forge: the package is complete, but was not registered: {exc}")
         sys.exit(0 if res.success else 1)
     else:
         parser.print_help()

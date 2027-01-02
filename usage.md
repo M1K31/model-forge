@@ -137,7 +137,16 @@ Only one build can use an output directory at a time; a second one stops with an
 
 ## 4. Ollama Deployment & Registration
 
-After `model-forge` builds the GGUF weights and `Modelfile`, import the model into the local Ollama runtime:
+After `model-forge` builds the GGUF weights and `Modelfile`, register the model with Ollama. Add `--register` to the build command:
+
+```bash
+model-forge build --tier 2 --out ./dist/models/llama-3.1-8b-heretic \
+  --key-path ~/.config/ecosystem/model_forge.key --register
+```
+
+Model Forge uploads the signed GGUF through Ollama's REST API and creates a model named after the model ID, here `llama-3.1-8b-instruct-heretic`. A model that already has this name is replaced. In a folder with a finished build this takes no new ablation or conversion, so you can also run it later. Ollama checks the upload against the digest in the manifest. The server is `--ollama-url`, else `$OLLAMA_HOST`, else this computer. Use `https://` for a server on another network, because plain `http://` sends the model unencrypted.
+
+Or import the `Modelfile` by hand:
 
 ```bash
 cd ./dist/models/llama-3.1-8b-heretic

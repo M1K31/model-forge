@@ -14,7 +14,7 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 - [x] **FORGE-01: Unattended Heretic Runs**: No upstream pull request is needed. Heretic 2.0 added the options for this (`--trial-index`, `--model-action`, `--save-directory`, `--checkpoint-action`), so `model-forge` now uses those.
 - [x] **FORGE-02: Automated GGUF Conversion Tooling**: Direct integration with `llama.cpp`'s `convert_hf_to_gguf.py` and quantization binaries (`quantize`) to automate the transition from ablated FP16 PyTorch weights to multi-tier GGUF (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
 - [ ] **FORGE-03: SkyPilot Remote Cloud Offloading**: SkyPilot task definition (`sky/heretic.yaml`) allowing compute-heavy T3 models (14B–70B) to train on spot GPU instances (RunPod, Lambda Labs) and synchronize signed `.gguf` weights back to the local ecosystem hub.
-- [ ] **FORGE-04: Direct Ollama Management API**: Automate model registration via Ollama's REST API (`POST /api/create`) upon pipeline completion, eliminating manual terminal interaction.
+- [x] **FORGE-04: Direct Ollama Management API**: `build --register` uploads the GGUF and creates the model through Ollama's REST API (`POST /api/create`) upon pipeline completion, eliminating manual terminal interaction.
 
 ### Evaluation & Benchmarks
 - [ ] **FORGE-05: Real-Time Multi-Domain Task Suites**: Expand synthetic benchmark suite into full live test suites:
@@ -38,10 +38,12 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 ### Unreleased
 
 - **FORGE-01**: Builds run Heretic 2.x unattended, continue interrupted runs, and keep the trial with the fewest refusals whose KL divergence is below 1.0. New options: `--heretic-dir` and `--trials`. The earlier options (`--save-path`, `--non-interactive`) never existed in Heretic, so no real build could finish.
+- **FORGE-04**: New options `build --register` and `--ollama-url`. Checked against Ollama 0.40.26.
 - **FORGE-09**: The manifest holds only scores that were measured. A failed Heretic run now fails the build instead of producing a signed placeholder. Dry runs and placeholders are marked in the signed `method` field, and a dry run refuses a folder that holds a real model.
 - **FORGE-10**: Builds also write `manifest.json`, the name the hub reads. The security Modelfile asks for the hub's `action-proposal.v1` format.
 - **FORGE-11**: New commands `model-forge keygen` and `model-forge verify`, and `build --key-path` (or `$MODEL_FORGE_KEY`). Key files need macOS, Linux or WSL: Windows does not enforce owner-only permissions.
 - Heretic's scores are signed only for the files they were measured on. `ablation.json` records their digests, and replaced weights become `external_weights`. Cost: the weights and the GGUF are read once more per build.
+- An interrupted build can no longer leave a damaged `ablation.json`.
 - Local model paths work on Windows: the model name and the checkpoint folder no longer contain path separators.
 - **Changed**: `verify_manifest()` without a public key now returns `False`. It used to return `True` for any manifest, signed or not.
 - The llama.cpp converter runs with the Python in llama.cpp's own `.venv` when there is one, and its error output is shown.
