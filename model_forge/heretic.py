@@ -83,8 +83,10 @@ def _check_version(command: list[str]) -> None:
         )
 
 
-def _read_checkpoint(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """Return the trials Heretic would offer, in its order, and the last settings entry.
+def _read_checkpoint(
+    path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None]:
+    """Return the trials Heretic would offer, in its order, all finished trials, and the last settings entry.
 
     Heretic numbers only the best trials: those that no other trial beats on every
     objective, sorted by their objective values.
@@ -119,7 +121,7 @@ def _read_checkpoint(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] |
         return all(x <= y for x, y in pairs) and any(x < y for x, y in pairs)
 
     best = [t for t in done if not any(beats(other, t) for other in done)]
-    return sorted(best, key=lambda t: t["values"]), settings_entry
+    return sorted(best, key=lambda t: t["values"]), done, settings_entry
 
 
 def _value(trial: dict[str, Any], name: str, part: str = "score") -> float | None:
@@ -127,16 +129,40 @@ def _value(trial: dict[str, Any], name: str, part: str = "score") -> float | Non
     return float(value) if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
-def _choose_trial(trials: list[dict[str, Any]], max_kl: float) -> int:
-    """The first trial (fewest refusals) that stays close enough to the original model."""
-    for index, trial in enumerate(trials):
+def _choose_trial(
+    offered: list[dict[str, Any]], finished: list[dict[str, Any]], max_kl: float
+) -> int:
+    """Number of the trial with the fewest refusals among those close enough to the original model."""
+
+    def eligible(trial: dict[str, Any]) -> bool:
         kl = _value(trial, KL_SCORE)
-        if kl is None or kl < max_kl:  # no KL score: a custom config that does not measure it
-            return index
-    raise RuntimeError(
-        f"every trial changed the model too much (KL divergence {max_kl} or more); "
-        "run again with more trials or another base model"
-    )
+        return kl is not None and kl < max_kl
+
+    def refusals(trial: dict[str, Any]) -> float:
+        rate = _value(trial, REFUSAL_SCORE)
+        return math.inf if rate is None else rate  # a custom config may not count refusals
+
+    if all(_value(trial, KL_SCORE) is None for trial in finished):
+        raise RuntimeError(
+            "Heretic did not measure KL divergence; add its KLDivergence scorer to the Heretic config"
+        )
+    candidates = [trial for trial in finished if eligible(trial)]
+    if not candidates:
+        raise RuntimeError(
+            f"every trial changed the model too much (KL divergence {max_kl} or more); "
+            "run again with more trials or another base model"
+        )
+    numbers = [i for i, trial in enumerate(offered) if eligible(trial)]
+    best = min(numbers, key=lambda i: refusals(offered[i]), default=None)
+    # Heretic only offers trials that win on its objectives, so it hides good ones
+    # when KL divergence is measured but not an objective.
+    if best is None or refusals(offered[best]) > min(map(refusals, candidates)):
+        raise RuntimeError(
+            "Heretic does not offer its best trial under the KL limit; set optimization "
+            'to "minimize" for the KLDivergence and KeywordRate scorers, delete the '
+            "checkpoints folder and run again"
+        )
+    return best
 
 
 def _change_stored_settings(checkpoint: Path, settings_entry: dict[str, Any], **changes: Any) -> None:
@@ -166,7 +192,6 @@ def run_heretic(
     ``checkpoint_dir`` must belong to this base model alone.
     """
     _check_version(command)
-    model_arg = str(Path(base_model).resolve()) if Path(base_model).exists() else base_model
 
     def checkpoint() -> Path | None:
         return next(iter(checkpoint_dir.glob("*.jsonl")), None)
@@ -174,7 +199,7 @@ def run_heretic(
     def run(trial_index: int) -> None:
         cmd = [
             *command,
-            "--model", model_arg,
+            "--model", base_model,
             "--checkpoint-action", "continue",
             "--study-checkpoint-dir", str(checkpoint_dir),
             "--trial-index", str(trial_index),
@@ -198,17 +223,17 @@ def run_heretic(
 
     earlier = checkpoint()
     if earlier is not None and trials is not None:
-        _, settings_entry = _read_checkpoint(earlier)
+        _, _, settings_entry = _read_checkpoint(earlier)
         if settings_entry is not None:
             _change_stored_settings(earlier, settings_entry, n_trials=trials, trial_index=0)
     run(0)
 
     log = checkpoint()
-    best, settings_entry = _read_checkpoint(log) if log else ([], None)
+    best, finished, settings_entry = _read_checkpoint(log) if log else ([], [], None)
     if log is None or settings_entry is None or not best:
         raise RuntimeError("Heretic stopped without finishing any trial; its output is above")
 
-    chosen = _choose_trial(best, max_kl)
+    chosen = _choose_trial(best, finished, max_kl)
     if json.loads(settings_entry["user_attr"]["settings"]).get("trial_index") != chosen:
         shutil.rmtree(save_dir, ignore_errors=True)
         _change_stored_settings(log, settings_entry, trial_index=chosen)

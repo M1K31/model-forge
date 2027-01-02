@@ -290,6 +290,9 @@ class ForgePipeline:
         """Run the end-to-end ablation, benchmark, and Modelfile packaging pipeline."""
         rec = get_recommendation_for_tier(tier)
         model_name = base_model or rec.base_model
+        if Path(model_name).exists():
+            # A local model is known by its full path, so "./model" always means one model.
+            model_name = str(Path(model_name).resolve())
         slug = model_name.split("/")[-1].lower().replace(":", "-")
         model_id = f"{slug}-heretic"
 
@@ -318,10 +321,11 @@ class ForgePipeline:
             ablation = self._ablate(out, decensored_dir, gguf_file, model_name)
             # 2. Keep the scores Heretic measured for these weights
             benchmarks = BenchmarkResults()
+            method = "external_weights"  # put here by hand: nobody can vouch for their origin
             if ablation is not None:
+                method = "heretic_ara"
                 benchmarks.kl_divergence = ablation.kl_divergence
                 benchmarks.harmful_refusal_rate = ablation.harmful_refusal_rate
-            method = "heretic_ara"
 
         # 3. GGUF artifact generation (placeholder or conversion output)
         if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):

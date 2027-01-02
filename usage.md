@@ -101,7 +101,7 @@ model-forge build \
 What happens:
 
 1. Heretic runs unattended (100 trials, or `--trials N`) and prints its progress. This can take hours. If it is interrupted, run the same command again and it continues from `checkpoints/`.
-2. Model Forge keeps the trial with the fewest refusals whose KL divergence is below 1.0. If there is none, the build fails.
+2. Model Forge keeps the trial with the fewest refusals whose KL divergence is below 1.0. If there is none, the build fails. This needs Heretic's KL divergence and refusal scorers set to `minimize`, which is its default.
 3. The weights are converted to GGUF and the manifest is signed with the scores Heretic measured for that trial. A later build in the same folder reuses these weights. Delete `ablation.json` to run Heretic again.
 
 A `config.toml` in the Heretic folder, or `$HERETIC_CONFIG_FILE`, sets every other Heretic option.
@@ -110,6 +110,8 @@ A `config.toml` in the Heretic folder, or `$HERETIC_CONFIG_FILE`, sets every oth
 > **What the result means.** The build stops with an error if Heretic or the conversion fails. Scores that were not measured are left out of the manifest, and the status then reads `NOT EVALUATED` with exit code 1. Model Forge does not measure the triage and survival scores yet ([FORGE-05](todos_changelog.md)), so every real build currently ends this way, with usable files.
 >
 > Two kinds of build contain no model, and their manifests say so in `method`. `dry_run` has fixed example scores. `placeholder` is what you get, with a warning, when Heretic is not found and the folder holds no weights.
+>
+> If Heretic is not found but `decensored/` holds weights you put there yourself, they are packaged as `external_weights`, without scores.
 
 ### Pipeline Output Artifacts
 

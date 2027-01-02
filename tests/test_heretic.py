@@ -162,3 +162,47 @@ def test_heretic_is_found_in_its_checkout_then_through_uv_then_on_path(tmp_path,
     installed.parent.mkdir(parents=True)
     installed.touch()
     assert find_command(tmp_path) == [str(installed)]
+
+
+def _trial(refusals, kl, *objectives):
+    scores = {"Refusals": refusals, "KL divergence": kl}
+    return {
+        "scores": {k: {"name": k, "score": {"value": v}} for k, v in scores.items() if v is not None},
+        "values": [scores[name] for name in objectives],
+    }
+
+
+def test_fewest_refusals_win_when_kl_is_listed_first():
+    offered = [_trial(0.8, 0.1, "KL divergence", "Refusals"), _trial(0.1, 0.9, "KL divergence", "Refusals")]
+    assert heretic._choose_trial(offered, offered, 1.0) == 1
+
+
+def test_a_good_trial_that_heretic_does_not_offer_is_reported():
+    offered, hidden = _trial(0.0, 1.5, "Refusals"), _trial(0.5, 0.5, "Refusals")
+    with pytest.raises(RuntimeError, match='"minimize"'):
+        heretic._choose_trial([offered], [offered, hidden], 1.0)
+
+
+def test_trials_without_a_kl_score_are_refused():
+    trial = _trial(0.0, None, "Refusals")
+    with pytest.raises(RuntimeError, match="did not measure"):
+        heretic._choose_trial([trial], [trial], 1.0)
+
+
+def test_same_relative_path_in_another_folder_is_another_model(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / name / "model").mkdir(parents=True)
+    for name, kl in (("a", 0.1), ("b", 0.2)):
+        p = _pipeline(tmp_path, monkeypatch, _fake(tmp_path, [(0.0, kl)]))
+        monkeypatch.chdir(tmp_path / name)
+        res = p.run("./model", output_dir=tmp_path / "out")
+        assert res.base_model == str((tmp_path / name / "model").resolve())
+        assert res.benchmarks.kl_divergence == kl
+
+
+def test_weights_put_there_by_hand_are_not_credited_to_heretic(tmp_path, monkeypatch):
+    p = _pipeline(tmp_path, monkeypatch, None)
+    (tmp_path / "out" / "decensored").mkdir(parents=True)
+    (tmp_path / "out" / "decensored" / "model.safetensors").write_bytes(b"w")
+    res = p.run(tier=2, output_dir=tmp_path / "out")
+    assert json.loads(Path(res.manifest_path).read_text())["method"] == "external_weights"
