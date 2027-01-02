@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
 import json
@@ -18,8 +17,9 @@ from typing import Callable, Iterator, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .benchmarks import BenchmarkResults, run_synthetic_benchmarks
-from .manifest import ModelProvenanceManifest, sign_manifest
+from . import heretic
+from .benchmarks import MAX_KL_DIVERGENCE, BenchmarkResults, run_synthetic_benchmarks
+from .manifest import ModelProvenanceManifest, sha256_of, sign_manifest
 from .modelfile import write_modelfile
 from .tier_selector import TierRecommendation, get_recommendation_for_tier
 
@@ -66,6 +66,15 @@ def _only_build_in(out: Path) -> Iterator[None]:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def _sha256_of_folder(folder: Path) -> str:
+    """One digest over the names and contents of all files; hidden ones (.DS_Store) do not count."""
+    total = hashlib.sha256()
+    for file in sorted(f for f in folder.iterdir() if f.is_file() and not f.name.startswith(".")):
+        with file.open("rb") as fh:
+            total.update(f"{file.name}\0{sha256_of(fh)}\n".encode("utf-8"))
+    return total.hexdigest()
+
+
 @dataclass
 class ForgeResult:
     model_id: str
@@ -80,10 +89,18 @@ class ForgeResult:
     error: Optional[str] = None
 
 
+def _converter_python(llama_cpp_dir: Path) -> str:
+    """The converter needs torch, which Model Forge itself does not install."""
+    for python in (".venv/bin/python", ".venv/Scripts/python.exe"):
+        if (llama_cpp_dir / python).is_file():
+            return str(llama_cpp_dir / python)
+    return sys.executable
+
+
 def _default_convert(llama_cpp_dir: Path, src_dir: Path, out_f16: Path) -> None:
     """Convert a HF model directory to an f16 GGUF via llama.cpp's converter."""
     cmd = [
-        sys.executable,
+        _converter_python(Path(llama_cpp_dir)),
         str(Path(llama_cpp_dir) / "convert_hf_to_gguf.py"),
         str(src_dir),
         "--outfile",
@@ -94,7 +111,9 @@ def _default_convert(llama_cpp_dir: Path, src_dir: Path, out_f16: Path) -> None:
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=1800)
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"GGUF conversion failed (exit {exc.returncode})") from None
+        raise RuntimeError(
+            f"GGUF conversion failed (exit {exc.returncode}): {(exc.stderr or '')[-500:].strip()}"
+        ) from None
     except FileNotFoundError:
         raise RuntimeError("GGUF conversion failed: converter or interpreter not found") from None
     except subprocess.TimeoutExpired:
@@ -122,7 +141,9 @@ def _default_quantize(llama_cpp_dir: Path, in_f16: Path, out_gguf: Path, quant: 
             timeout=1800,
         )
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"GGUF quantization failed (exit {exc.returncode})") from None
+        raise RuntimeError(
+            f"GGUF quantization failed (exit {exc.returncode}): {(exc.stderr or '')[-500:].strip()}"
+        ) from None
     except FileNotFoundError:
         raise RuntimeError("GGUF quantization failed: binary not found") from None
     except subprocess.TimeoutExpired:
@@ -140,18 +161,21 @@ class ForgePipeline:
         llama_cpp_dir: Path | str | None = None,
         convert_fn: Callable[..., None] | None = None,
         quantize_fn: Callable[..., None] | None = None,
+        trials: int | None = None,
     ):
         self.heretic_dir = self._resolve_heretic_dir(heretic_dir)
         self.llama_cpp_dir = self._resolve_llama_cpp_dir(llama_cpp_dir)
         self.convert_fn = convert_fn or _default_convert
         self.quantize_fn = quantize_fn or _default_quantize
+        self.trials = trials
         self.private_key = private_key or ed25519.Ed25519PrivateKey.generate()
 
     def _resolve_heretic_dir(self, override: Path | str | None) -> Path | None:
         if override:
             p = Path(override)
-            if p.is_dir():
-                return p.resolve()
+            if not p.is_dir():
+                raise ValueError(f"Heretic folder not found: {p}")
+            return p.resolve()
 
         candidates = [
             os.environ.get("HERETIC_DIR"),
@@ -199,7 +223,55 @@ class ForgePipeline:
             for f in decensored_dir.glob(pattern)
         )
 
-    def _convert_to_gguf(self, decensored_dir: Path, gguf_file: Path, quant: str) -> None:
+    def _ablate(
+        self, out: Path, decensored_dir: Path, gguf_file: Path, model_name: str
+    ) -> heretic.Ablation | None:
+        """Put ablated weights in ``decensored_dir`` and return their scores, if known."""
+        record = out / "ablation.json"
+        done = heretic.Ablation.load(record)
+        if done is not None and done.base_model == model_name:
+            if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):
+                return done  # _build compares the GGUF with this record when it hashes it
+            if self._decensored_has_real_weights(decensored_dir):
+                if _sha256_of_folder(decensored_dir) == done.weights_sha256:
+                    logger.info("Reusing the weights ablated earlier in %s", out)
+                    return done
+                logger.warning("%s changed since Heretic wrote it; its scores are not used", decensored_dir)
+                return None
+
+        command = heretic.find_command(self.heretic_dir)
+        if command is None:
+            return None  # weights put here by hand are packaged without scores
+
+        fresh = out / "decensored.partial"
+        shutil.rmtree(fresh, ignore_errors=True)
+        try:
+            ablation = heretic.run_heretic(
+                command,
+                model_name,
+                fresh,
+                out / "checkpoints" / hashlib.sha256(model_name.encode("utf-8")).hexdigest()[:16],
+                cwd=self.heretic_dir or out,  # where Heretic looks for config.toml
+                max_kl=MAX_KL_DIVERGENCE,
+                trials=self.trials,
+            )
+            if not self._decensored_has_real_weights(fresh):
+                raise RuntimeError("Heretic finished but saved no weights; its output is above")
+        except BaseException:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise
+        # Everything made from the old weights goes first, so it can never be mistaken for the new.
+        record.unlink(missing_ok=True)
+        gguf_file.unlink(missing_ok=True)
+        shutil.rmtree(decensored_dir, ignore_errors=True)
+        fresh.rename(decensored_dir)
+        ablation.weights_sha256 = _sha256_of_folder(decensored_dir)
+        ablation.save(record)
+        return ablation
+
+    def _convert_to_gguf(
+        self, decensored_dir: Path, gguf_file: Path, quant: str, ablation: heretic.Ablation | None = None
+    ) -> None:
         """Convert HF weights to f16 GGUF, quantize to ``gguf_file``, always drop the f16."""
         # Quantize to a unique temp file in the SAME directory, validate it, then publish with an
         # atomic os.replace. gguf_file therefore only ever exists complete: a hard kill (SIGKILL/OOM)
@@ -214,6 +286,11 @@ class ForgePipeline:
             self.quantize_fn(self.llama_cpp_dir, out_f16, tmp_out, quant)
             if not tmp_out.is_file() or tmp_out.stat().st_size <= 0:
                 raise RuntimeError(f"GGUF conversion produced no output at {gguf_file}")
+            if ablation is not None:
+                # Recorded before the file appears, so an interrupted build never leaves an unknown GGUF.
+                with tmp_out.open("rb") as fh:
+                    ablation.gguf_sha256[gguf_file.name] = sha256_of(fh)
+                ablation.save(gguf_file.with_name("ablation.json"))
             os.replace(tmp_out, gguf_file)
         except BaseException:
             # Incl. Ctrl-C/SystemExit: drop only our own temp, never the final path.
@@ -233,7 +310,10 @@ class ForgePipeline:
         """Run the end-to-end ablation, benchmark, and Modelfile packaging pipeline."""
         rec = get_recommendation_for_tier(tier)
         model_name = base_model or rec.base_model
-        slug = model_name.split("/")[-1].lower().replace(":", "-")
+        if Path(model_name).exists():
+            # A local model is known by its full path, so "./model" always means one model.
+            model_name = str(Path(model_name).resolve())
+        slug = Path(model_name).name.lower().replace(":", "-")
         model_id = f"{slug}-heretic"
 
         out = Path(output_dir or Path("./dist") / model_id).resolve()
@@ -249,52 +329,46 @@ class ForgePipeline:
         modelfile = out / "Modelfile"
         manifest_file = out / "provenance.json"
 
-        # 1. Execute Heretic subprocess if not dry run
-        if not dry_run and self.heretic_dir:
-            heretic_main = self.heretic_dir / "src" / "heretic" / "main.py"
-            cmd = [
-                sys.executable,
-                str(heretic_main),
-                f"--model={model_name}",
-                f"--save-path={decensored_dir}",
-                "--non-interactive",
-            ]
-            logger.info("Executing Heretic subprocess: %s", " ".join(cmd))
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(self.heretic_dir),
-                    capture_output=True,
-                    text=True,
-                    timeout=1800,
-                    check=False,
-                )
-                if proc.returncode != 0:
-                    logger.warning("Heretic subprocess returned %d: %s", proc.returncode, proc.stderr[:300])
-            except Exception as exc:
-                logger.warning("Failed running Heretic subprocess: %r", exc)
-        else:
+        ablation = None
+        benchmarks = BenchmarkResults()
+        if dry_run:
+            if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):
+                raise RuntimeError(f"{out} holds a real model; choose another output folder for a dry run")
             decensored_dir.mkdir(parents=True, exist_ok=True)
             (decensored_dir / "config.json").write_text(json.dumps({"model": model_name}))
+            benchmarks = run_synthetic_benchmarks(model_name)
+            method = "dry_run"
+        else:
+            # 1. Ablate with Heretic, or reuse what an earlier run left here
+            ablation = self._ablate(out, decensored_dir, gguf_file, model_name)
+            method = "external_weights"  # put here by hand: nobody can vouch for their origin
 
-        # 2. Benchmark evaluation
-        benchmarks = run_synthetic_benchmarks(model_name)
-
-        # 3. GGUF artifact generation (placeholder or conversion output)
+        # 2. GGUF artifact generation (placeholder or conversion output)
         if gguf_file.is_file() and not self._is_mock_gguf(gguf_file):
             pass  # reuse genuine existing artifact (never a mock placeholder)
         elif dry_run:
             self._write_mock_gguf(gguf_file, model_id)
         elif not self._decensored_has_real_weights(decensored_dir):
-            logger.warning("no ablated weights; writing placeholder gguf")
+            logger.warning("Heretic not found and no ablated weights; writing placeholder gguf")
             self._write_mock_gguf(gguf_file, model_id)
+            method = "placeholder"
         elif self.llama_cpp_dir is None:
             raise RuntimeError(
                 "llama.cpp required to convert ablated weights to GGUF; set LLAMA_CPP_DIR"
             )
         else:
-            self._convert_to_gguf(decensored_dir, gguf_file, rec.target_quantization)
-        sha256 = hashlib.sha256(gguf_file.read_bytes()).hexdigest()
+            self._convert_to_gguf(decensored_dir, gguf_file, rec.target_quantization, ablation)
+        with gguf_file.open("rb") as fh:
+            sha256 = sha256_of(fh)
+
+        # 3. Keep the scores Heretic measured, if this is the file made from its weights
+        if ablation is not None:
+            if ablation.gguf_sha256.get(gguf_file.name) == sha256:
+                method = "heretic_ara"
+                benchmarks.kl_divergence = ablation.kl_divergence
+                benchmarks.harmful_refusal_rate = ablation.harmful_refusal_rate
+            else:
+                logger.warning("%s was not made from Heretic's weights; its scores are not used", gguf_file)
 
         # 4. Modelfile generation with JSON proposal system instruction
         write_modelfile(modelfile, gguf_filename=gguf_file.name, role="security")
@@ -304,13 +378,15 @@ class ForgePipeline:
             model_id=model_id,
             base_model=model_name,
             tier=tier,
-            method="heretic_ara",
+            method=method,
             eval_scores=benchmarks.to_dict(),
             gguf_file=gguf_file.name,
             sha256=sha256,
         )
         signed = sign_manifest(manifest, self.private_key)
-        manifest_file.write_text(json.dumps(signed.to_dict(), indent=2), encoding="utf-8")
+        text = json.dumps(signed.to_dict(), indent=2)
+        manifest_file.write_text(text, encoding="utf-8")
+        (out / "manifest.json").write_text(text, encoding="utf-8")  # the name the hub reads
 
         return ForgeResult(
             model_id=model_id,
