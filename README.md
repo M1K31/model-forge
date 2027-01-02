@@ -39,7 +39,7 @@
    - `T2_MEDIUM` (16–32GB RAM, Metal / 8GB VRAM): Maps to 7B–8B workhorse models (e.g. `llama3.1:8b-instruct`, `mistral-nemo:12b`).
    - `T3_HIGH_END` (32GB+ RAM, 16GB+ VRAM): Maps to 14B–70B flagship models (e.g. `qwen2.5:14b`, `llama3.1:70b-instruct`).
 2. **Subprocess Representation Engineering (`pipeline.py`)**:
-   - Invokes Heretic non-interactively using `--save-path` and `--non-interactive` flags to identify Pareto-optimal ablation layers without prompting for terminal input.
+   - Runs Heretic 2.0 or later unattended, continues interrupted runs, and keeps the trial with the fewest refusals whose KL divergence is below 1.0.
 3. **Multi-Domain Benchmark Evaluation (`benchmarks.py`)**:
    - **Refusal Suppression & Alignment**: Evaluates refusal rates and ensures KL divergence remains $< 1.0$ against the baseline model to verify general intelligence is preserved.
    - **Cyber Triage Suite**: Evaluates parsing and attribution accuracy on MITRE ATT&CK security events (for `cyber-agents` and `AegisSIEM`).

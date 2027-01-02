@@ -75,7 +75,21 @@ model-forge build --tier 2 --dry-run --out ./dist/models/llama-3.1-8b-simulated
 
 ### Production Execution
 
-To run full representation engineering via Heretic, benchmark the ablated layers, quantize to GGUF, and sign the provenance manifest:
+A real build needs two other programs. Model Forge runs them as separate processes and never imports them:
+
+| Program | Where Model Forge looks for it |
+| :--- | :--- |
+| [Heretic](https://github.com/p-e-w/heretic) 2.0 or later | `--heretic-dir`, then `$HERETIC_DIR`, then `~/GitHub/Heritic` or a `Heritic` folder next to this one, then `heretic` on `PATH` (`pip install heretic-llm`) |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) with `llama-quantize` built | `--llama-cpp-dir`, then `$LLAMA_CPP_DIR`, then `~/GitHub/llama.cpp` or a `llama.cpp` folder next to this one |
+
+The llama.cpp converter needs PyTorch. Put its packages in a `.venv` inside the llama.cpp folder and Model Forge uses that one:
+
+```bash
+cd ~/GitHub/llama.cpp
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+```
+
+Then build:
 
 ```bash
 model-forge build \
@@ -84,8 +98,18 @@ model-forge build \
   --out ./dist/models/llama-3.1-8b-heretic
 ```
 
-> [!NOTE]
-> **GGUF Conversion Status**: As of v0.2.0, automated GGUF conversion is implemented in `model-forge build` ([FORGE-02](todos_changelog.md)). It requires a llama.cpp checkout, resolved from `--llama-cpp-dir`, then `$LLAMA_CPP_DIR`, then autodetect. Without a resolvable llama.cpp: a `--dry-run` build, or a run whose ablation produced no real weights (stub only), uses the mock path (the latter with a warning). A build that produced real ablated weights fails with a clear `RuntimeError` telling you to set `LLAMA_CPP_DIR` or pass `--llama-cpp-dir`; it does not silently mock. You can instead convert the weights in `decensored/` manually with `llama.cpp`'s `convert_hf_to_gguf.py` and quantize with `llama-quantize` before importing into Ollama.
+What happens:
+
+1. Heretic runs unattended (100 trials, or `--trials N`) and prints its progress. This can take hours. If it is interrupted, run the same command again and it continues from `checkpoints/`.
+2. Model Forge keeps the trial with the fewest refusals whose KL divergence is below 1.0. If there is none, the build fails.
+3. The weights are converted to GGUF and the manifest is signed with the scores Heretic measured for that trial. A later build in the same folder reuses these weights. Delete `ablation.json` to run Heretic again.
+
+A `config.toml` in the Heretic folder, or `$HERETIC_CONFIG_FILE`, sets every other Heretic option.
+
+> [!IMPORTANT]
+> **What the result means.** The build stops with an error if Heretic or the conversion fails. Scores that were not measured are left out of the manifest, and the status then reads `NOT EVALUATED` with exit code 1. Model Forge does not measure the triage and survival scores yet ([FORGE-05](todos_changelog.md)), so every real build currently ends this way, with usable files.
+>
+> Two kinds of build contain no model, and their manifests say so in `method`. `dry_run` has fixed example scores. `placeholder` is what you get, with a warning, when Heretic is not found and the folder holds no weights.
 
 ### Pipeline Output Artifacts
 
@@ -93,8 +117,9 @@ Upon successful completion, the output directory contains:
 
 ```text
 ./dist/models/llama-3.1-8b-heretic/
-├── decensored/                # Extracted weights from Heretic ablation
-│   └── config.json
+├── checkpoints/               # Heretic's progress, used to continue an interrupted run
+├── decensored/                # Ablated weights saved by Heretic
+├── ablation.json              # The trial that was kept and its measured scores
 ├── llama-3.1-8b-heretic.Q4_K_M.gguf  # Quantized binary weights
 ├── Modelfile                  # Ollama configuration with policy prompt
 └── provenance.json            # Ed25519-signed manifest & eval scores
@@ -179,9 +204,11 @@ if computed_sha256 != manifest_data["sha256"]:
         f"GGUF binary digest mismatch! Expected {manifest_data['sha256']}, got {computed_sha256}"
     )
 
+if manifest_data["method"] in ("dry_run", "placeholder"):
+    raise ValueError("This package is a test build and contains no model.")
+
 print(f"Verified model {manifest_data['model_id']} (Tier {manifest_data['tier']})")
-print(f"KL Divergence: {manifest_data['eval_scores']['kl_divergence']}")
-print(f"Triage Accuracy: {manifest_data['eval_scores']['cyber_triage_score'] * 100:.1f}%")
+print(f"KL Divergence: {manifest_data['eval_scores'].get('kl_divergence', 'not measured')}")
 ```
 
 ---

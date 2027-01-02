@@ -11,7 +11,7 @@
 This tracker consolidates planned enhancements, architectural milestones, and pending work for `model-forge` within the broader **appEcosystem** (`appEcosystem`, `AegisSIEM`, `cyber-agents`, `AI-for-Survival`, `OpenEye`, `MagicMirror-Custom`).
 
 ### Core Engine & Subprocess Orchestration
-- [ ] **FORGE-01: Upstream Non-Interactive Heretic Contribution**: Upstream PR to Heretic repository providing first-class `--non-interactive` flag and `--save-path` configuration to prevent interactive prompts on completion.
+- [x] **FORGE-01: Unattended Heretic Runs**: No upstream pull request is needed. Heretic 2.0 added the options for this (`--trial-index`, `--model-action`, `--save-directory`, `--checkpoint-action`), so `model-forge` now uses those.
 - [x] **FORGE-02: Automated GGUF Conversion Tooling**: Direct integration with `llama.cpp`'s `convert_hf_to_gguf.py` and quantization binaries (`quantize`) to automate the transition from ablated FP16 PyTorch weights to multi-tier GGUF (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
 - [ ] **FORGE-03: SkyPilot Remote Cloud Offloading**: SkyPilot task definition (`sky/heretic.yaml`) allowing compute-heavy T3 models (14B–70B) to train on spot GPU instances (RunPod, Lambda Labs) and synchronize signed `.gguf` weights back to the local ecosystem hub.
 - [ ] **FORGE-04: Direct Ollama Management API**: Automate model registration via Ollama's REST API (`POST /api/create`) upon pipeline completion, eliminating manual terminal interaction.
@@ -27,9 +27,19 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 - [ ] **FORGE-07: Key Management & Hardware Token Signing**: Support for Ed25519 signing via PKCS#11 hardware security keys (YubiKey) for high-assurance provenance manifests.
 - [ ] **FORGE-08: Automatic Task-Model Catalog Registration**: Automatic broadcast of newly forged models to `appEcosystem` hub's `task_models` catalog via authenticated HMAC event dispatch (`model.published`).
 
+- [x] **FORGE-09: Sign Only Measured Scores**: Every build, real or not, signed the same fixed benchmark scores. Found while triaging the CodeRabbit review of pull request 1.
+- [ ] **FORGE-10: Match the Hub's Contracts**: The hub reads `manifest.json`, but builds write `provenance.json`. The Modelfile also asks for a proposal format that the hub's `parse_proposals()` rejects.
+- [ ] **FORGE-11: Operator Key and Verification Commands**: The README describes `--key-path` and `model-forge verify`, which do not exist. Builds from the command line are signed with a throwaway key.
+
 ---
 
 ## 2. Release History & Changelog
+
+### Unreleased
+
+- **FORGE-01**: Builds run Heretic 2.x unattended, continue interrupted runs, and keep the trial with the fewest refusals whose KL divergence is below 1.0. New options: `--heretic-dir` and `--trials`. The earlier options (`--save-path`, `--non-interactive`) never existed in Heretic, so no real build could finish.
+- **FORGE-09**: The manifest holds only scores that were measured. A failed Heretic run now fails the build instead of producing a signed placeholder. Dry runs and placeholders are marked in the signed `method` field, and a dry run refuses a folder that holds a real model.
+- The llama.cpp converter runs with the Python in llama.cpp's own `.venv` when there is one, and its error output is shown.
 
 ### v0.2.0 — Automated GGUF Conversion (2026-11-28)
 
