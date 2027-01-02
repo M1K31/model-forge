@@ -181,6 +181,9 @@ def test_a_good_trial_that_heretic_does_not_offer_is_reported():
     offered, hidden = _trial(0.0, 1.5, "Refusals"), _trial(0.5, 0.5, "Refusals")
     with pytest.raises(RuntimeError, match='"minimize"'):
         heretic._choose_trial([offered], [offered, hidden], 1.0)
+    usable, better = _trial(0.4, 0.2, "Refusals"), _trial(0.1, 0.8, "Refusals")
+    with pytest.raises(RuntimeError, match='"minimize"'):
+        heretic._choose_trial([usable], [usable, better], 1.0)
 
 
 def test_trials_without_a_kl_score_are_refused():
@@ -206,3 +209,37 @@ def test_weights_put_there_by_hand_are_not_credited_to_heretic(tmp_path, monkeyp
     (tmp_path / "out" / "decensored" / "model.safetensors").write_bytes(b"w")
     res = p.run(tier=2, output_dir=tmp_path / "out")
     assert json.loads(Path(res.manifest_path).read_text())["method"] == "external_weights"
+
+
+@pytest.mark.parametrize("replaced", ["weights", "gguf"])
+def test_replaced_files_lose_the_scores_heretic_measured(tmp_path, monkeypatch, replaced):
+    p = _pipeline(tmp_path, monkeypatch, _fake(tmp_path, [(0.0, 0.1)]))
+    gguf = Path(p.run(tier=2, output_dir=tmp_path / "out").gguf_path)
+    if replaced == "weights":
+        gguf.unlink()
+        (tmp_path / "out" / "decensored" / "model.safetensors").write_text("other")
+    else:
+        gguf.write_text("other")
+    res = p.run(tier=2, output_dir=tmp_path / "out")
+    manifest = json.loads(Path(res.manifest_path).read_text())
+    assert (manifest["method"], manifest["eval_scores"]) == ("external_weights", {})
+    assert gguf.read_text() == "other"
+
+
+def test_unchanged_weights_are_converted_again_with_their_scores(tmp_path, monkeypatch):
+    p = _pipeline(tmp_path, monkeypatch, _fake(tmp_path, [(0.0, 0.1)]))
+    first = p.run(tier=2, output_dir=tmp_path / "out")
+    Path(first.gguf_path).unlink()
+    monkeypatch.setattr(heretic, "find_command", lambda _dir: pytest.fail("must not run Heretic again"))
+    again = p.run(tier=2, output_dir=tmp_path / "out")
+    assert json.loads(Path(again.manifest_path).read_text())["method"] == "heretic_ara"
+    assert again.benchmarks == first.benchmarks
+
+
+def test_local_model_gets_a_short_name_and_keeps_its_checkpoints_in_the_output(tmp_path, monkeypatch):
+    (tmp_path / "models" / "My-Model").mkdir(parents=True)
+    p = _pipeline(tmp_path, monkeypatch, _fake(tmp_path, [(0.0, 0.1)]))
+    res = p.run(str(tmp_path / "models" / "My-Model"), output_dir=tmp_path / "out")
+    assert res.model_id == "my-model-heretic"
+    folder, = (tmp_path / "out" / "checkpoints").iterdir()
+    assert len(folder.name) == 16

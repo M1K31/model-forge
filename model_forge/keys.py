@@ -18,6 +18,12 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from .manifest import sha256_of, verify_manifest
 
 
+def _require_private_files() -> None:
+    """Windows ignores the 0600 mode, so a key file there could be readable by other users."""
+    if os.name == "nt":
+        raise RuntimeError("signing key files are not supported on Windows yet; use WSL, macOS or Linux")
+
+
 def public_key_b64(key: ed25519.Ed25519PrivateKey) -> str:
     raw = key.public_key().public_bytes(
         encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
@@ -26,25 +32,34 @@ def public_key_b64(key: ed25519.Ed25519PrivateKey) -> str:
 
 
 def create_key(path: Path | str) -> ed25519.Ed25519PrivateKey:
-    """Make a new key at ``path`` and its public half next to it. Never replaces a key."""
+    """Make a new key at ``path`` and its public half next to it. Never replaces a file."""
+    _require_private_files()
     path = Path(path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     key = ed25519.Ed25519PrivateKey.generate()
+    private = base64.urlsafe_b64encode(key.private_bytes_raw()).decode("ascii").rstrip("=")
+    made: list[Path] = []
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise RuntimeError(f"{path} already exists; choose another path") from None
-    with os.fdopen(fd, "w", encoding="ascii") as fh:
-        fh.write(base64.urlsafe_b64encode(key.private_bytes_raw()).decode("ascii").rstrip("=") + "\n")
-    Path(f"{path}.pub").write_text(public_key_b64(key) + "\n", encoding="ascii")
+        for file, mode, text in ((path, 0o600, private), (Path(f"{path}.pub"), 0o644, public_key_b64(key))):
+            fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            made.append(file)
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(text + "\n")
+    except BaseException as exc:
+        for file in made:  # only what this call created
+            file.unlink(missing_ok=True)
+        if isinstance(exc, FileExistsError):
+            raise RuntimeError(f"{exc.filename} already exists; choose another path") from None
+        raise
     return key
 
 
 def load_key(path: Path | str) -> ed25519.Ed25519PrivateKey:
+    _require_private_files()
     path = Path(path).expanduser()
     if not path.is_file():
         raise RuntimeError(f"signing key not found: {path}; create one with 'model-forge keygen'")
-    if os.name != "nt" and path.stat().st_mode & 0o077:
+    if path.stat().st_mode & 0o077:
         raise RuntimeError(f"other users can read the signing key; run: chmod 600 '{path}'")
     try:
         return ed25519.Ed25519PrivateKey.from_private_bytes(

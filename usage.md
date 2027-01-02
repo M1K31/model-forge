@@ -114,7 +114,7 @@ A `config.toml` in the Heretic folder, or `$HERETIC_CONFIG_FILE`, sets every oth
 >
 > Two kinds of build contain no model, and their manifests say so in `method`. `dry_run` has fixed example scores. `placeholder` is what you get, with a warning, when Heretic is not found and the folder holds no weights.
 >
-> If Heretic is not found but `decensored/` holds weights you put there yourself, they are packaged as `external_weights`, without scores.
+> If Heretic is not found but `decensored/` holds weights you put there yourself, they are packaged as `external_weights`, without scores. The same happens if you replace the weights or the GGUF after Heretic ran: the digests in `ablation.json` no longer match.
 
 ### Pipeline Output Artifacts
 
@@ -183,7 +183,7 @@ Ecosystem consumers verify the authenticity and integrity of forged models befor
 model-forge keygen ~/.config/ecosystem/model_forge.key
 ```
 
-This writes the private key, readable only by you, and the public key next to it (`model_forge.key.pub`). Back up the private key and never share it. Give the public key to everyone who checks your models, by a way other than the model package itself.
+This writes the private key, readable only by you, and the public key next to it (`model_forge.key.pub`). It never replaces an existing file. Key files are refused on Windows, where the owner-only permission has no effect; use WSL there. Back up the private key and never share it. Give the public key to everyone who checks your models, by a way other than the model package itself.
 
 Pass the key to `build` with `--key-path`, or set `MODEL_FORGE_KEY` to its path. Without a key, a build is signed with a throwaway key and a warning, and nobody can verify it later.
 

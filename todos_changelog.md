@@ -40,7 +40,9 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 - **FORGE-01**: Builds run Heretic 2.x unattended, continue interrupted runs, and keep the trial with the fewest refusals whose KL divergence is below 1.0. New options: `--heretic-dir` and `--trials`. The earlier options (`--save-path`, `--non-interactive`) never existed in Heretic, so no real build could finish.
 - **FORGE-09**: The manifest holds only scores that were measured. A failed Heretic run now fails the build instead of producing a signed placeholder. Dry runs and placeholders are marked in the signed `method` field, and a dry run refuses a folder that holds a real model.
 - **FORGE-10**: Builds also write `manifest.json`, the name the hub reads. The security Modelfile asks for the hub's `action-proposal.v1` format.
-- **FORGE-11**: New commands `model-forge keygen` and `model-forge verify`, and `build --key-path` (or `$MODEL_FORGE_KEY`).
+- **FORGE-11**: New commands `model-forge keygen` and `model-forge verify`, and `build --key-path` (or `$MODEL_FORGE_KEY`). Key files need macOS, Linux or WSL: Windows does not enforce owner-only permissions.
+- Heretic's scores are signed only for the files they were measured on. `ablation.json` records their digests, and replaced weights become `external_weights`. Cost: the weights and the GGUF are read once more per build.
+- Local model paths work on Windows: the model name and the checkpoint folder no longer contain path separators.
 - **Changed**: `verify_manifest()` without a public key now returns `False`. It used to return `True` for any manifest, signed or not.
 - The llama.cpp converter runs with the Python in llama.cpp's own `.venv` when there is one, and its error output is shown.
 

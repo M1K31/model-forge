@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -32,16 +33,31 @@ def test_key_round_trip_and_protection(tmp_path):
     assert (tmp_path / "keys" / "forge.key.pub").read_text().strip() == public_key_b64(key)
     with pytest.raises(RuntimeError, match="already exists"):
         create_key(path)
-    if os.name != "nt":
-        assert path.stat().st_mode & 0o777 == 0o600
-        path.chmod(0o644)
-        with pytest.raises(RuntimeError, match="chmod 600"):
-            load_key(path)
-        path.chmod(0o600)
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    with pytest.raises(RuntimeError, match="chmod 600"):
+        load_key(path)
+    path.chmod(0o600)
     path.write_text("not a key")
     with pytest.raises(RuntimeError, match="not an Ed25519 key") as err:
         load_key(path)
     assert "not a key" not in str(err.value)
+
+
+def test_an_existing_public_key_is_kept(tmp_path):
+    (tmp_path / "forge.key.pub").write_text("in use")
+    with pytest.raises(RuntimeError, match="forge.key.pub already exists"):
+        create_key(tmp_path / "forge.key")
+    assert (tmp_path / "forge.key.pub").read_text() == "in use"
+    assert not (tmp_path / "forge.key").exists()
+
+
+def test_key_files_are_refused_where_they_cannot_be_protected(tmp_path, monkeypatch):
+    monkeypatch.setattr("model_forge.keys.os", SimpleNamespace(name="nt"))
+    for use in (create_key, load_key):
+        with pytest.raises(RuntimeError, match="Windows"):
+            use(tmp_path / "forge.key")
+    assert not list(tmp_path.iterdir())
 
 
 def test_check_package_accepts_only_the_signed_model(tmp_path):
@@ -89,7 +105,10 @@ def test_keygen_build_and_verify_commands(tmp_path, monkeypatch, capsys):
 def test_modelfile_asks_for_every_field_of_the_hub_contract():
     # required fields and classes of action-proposal.v1.schema.json in appEcosystem
     content = generate_modelfile_content("m.gguf")
-    for field in ("proposals", "action", "action_class", "target", "parameters", "rationale", "confidence"):
-        assert f'"{field}"' in content
+    example, _ = json.JSONDecoder().raw_decode(content[content.index('{"proposals"'):])
+    (proposal,) = example["proposals"]
+    assert {name: type(value) for name, value in proposal.items()} == {
+        "action": str, "action_class": str, "target": str, "parameters": dict, "rationale": str, "confidence": float,
+    }
     for action_class in ("observe", "investigate", "contain", "remediate", "data_release", "system_change"):
         assert action_class in content

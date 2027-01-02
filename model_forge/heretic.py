@@ -12,7 +12,7 @@ import math
 import shutil
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,9 @@ class Ablation:
     kl_divergence: float | None
     harmful_refusal_rate: float | None
     baseline_refusal_rate: float | None
+    # Which files the scores belong to, so they are never credited to replaced ones.
+    weights_sha256: str | None = None
+    gguf_sha256: dict[str, str] = field(default_factory=dict)
 
     def save(self, path: Path) -> None:
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")

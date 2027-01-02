@@ -24,7 +24,7 @@
 
 ## 3. Cryptographic Keys & Manifests
 
-- **Ed25519 Private Keys**: Model signing keys made with `model-forge keygen` are stored locally with restrictive owner-only permissions (`0600`). Private keys are never embedded in generated model files, manifests, or public repositories.
+- **Ed25519 Private Keys**: Model signing keys made with `model-forge keygen` are stored locally with restrictive owner-only permissions (`0600`). Windows does not enforce these, so key files are refused there. Private keys are never embedded in generated model files, manifests, or public repositories.
 - **Public Provenance**: Provenance manifests contain the base model's name or local path, the measured scores, the SHA-256 hash of the output, and the signer's key fingerprint. A local path can contain your user name, so build from a Hugging Face model ID if you publish the manifest.
 
 ---
