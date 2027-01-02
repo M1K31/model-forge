@@ -28,8 +28,8 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 - [ ] **FORGE-08: Automatic Task-Model Catalog Registration**: Automatic broadcast of newly forged models to `appEcosystem` hub's `task_models` catalog via authenticated HMAC event dispatch (`model.published`).
 
 - [x] **FORGE-09: Sign Only Measured Scores**: Every build, real or not, signed the same fixed benchmark scores. Found while triaging the CodeRabbit review of pull request 1.
-- [ ] **FORGE-10: Match the Hub's Contracts**: The hub reads `manifest.json`, but builds write `provenance.json`. The Modelfile also asks for a proposal format that the hub's `parse_proposals()` rejects.
-- [ ] **FORGE-11: Operator Key and Verification Commands**: The README describes `--key-path` and `model-forge verify`, which do not exist. Builds from the command line are signed with a throwaway key.
+- [x] **FORGE-10: Match the Hub's Contracts**: The hub reads `manifest.json`, but builds wrote only `provenance.json`. The Modelfile also asked for a proposal format that the hub's `parse_proposals()` rejects.
+- [x] **FORGE-11: Operator Key and Verification Commands**: The README describes `--key-path` and `model-forge verify`, which did not exist. Builds from the command line were signed with a throwaway key.
 
 ---
 
@@ -39,6 +39,9 @@ This tracker consolidates planned enhancements, architectural milestones, and pe
 
 - **FORGE-01**: Builds run Heretic 2.x unattended, continue interrupted runs, and keep the trial with the fewest refusals whose KL divergence is below 1.0. New options: `--heretic-dir` and `--trials`. The earlier options (`--save-path`, `--non-interactive`) never existed in Heretic, so no real build could finish.
 - **FORGE-09**: The manifest holds only scores that were measured. A failed Heretic run now fails the build instead of producing a signed placeholder. Dry runs and placeholders are marked in the signed `method` field, and a dry run refuses a folder that holds a real model.
+- **FORGE-10**: Builds also write `manifest.json`, the name the hub reads. The security Modelfile asks for the hub's `action-proposal.v1` format.
+- **FORGE-11**: New commands `model-forge keygen` and `model-forge verify`, and `build --key-path` (or `$MODEL_FORGE_KEY`).
+- **Changed**: `verify_manifest()` without a public key now returns `False`. It used to return `True` for any manifest, signed or not.
 - The llama.cpp converter runs with the Python in llama.cpp's own `.venv` when there is one, and its error output is shown.
 
 ### v0.2.0 — Automated GGUF Conversion (2026-11-28)

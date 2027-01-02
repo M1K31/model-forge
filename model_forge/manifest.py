@@ -5,13 +5,24 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import time
+import logging
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+
+logger = logging.getLogger("model_forge.manifest")
+
+
+def sha256_of(fh: BinaryIO) -> str:
+    """Hash a file in pieces, because a model can be larger than memory."""
+    hasher = hashlib.sha256()
+    while chunk := fh.read(1024 * 1024):
+        hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def _iso_utc() -> str:
@@ -70,17 +81,18 @@ def verify_manifest(
     manifest_data: dict[str, Any],
     public_key_raw_b64: str | None = None,
 ) -> bool:
+    """True only if the key in ``public_key_raw_b64`` signed this manifest.
+
+    Without a key nothing can be verified, so the answer is False.
+    """
+    if not public_key_raw_b64:
+        logger.error("a manifest cannot be verified without the signer's public key")
+        return False
     try:
         sig_bytes = base64.b64decode(manifest_data.get("signature", ""))
         m = ModelProvenanceManifest(**{k: v for k, v in manifest_data.items() if k != "signature"})
-        payload = m.payload_bytes()
-
-        if public_key_raw_b64:
-            pub_bytes = base64.b64decode(public_key_raw_b64)
-            pub = ed25519.Ed25519PublicKey.from_public_bytes(pub_bytes)
-            pub.verify(sig_bytes, payload)
-            return True
+        pub = ed25519.Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_raw_b64))
+        pub.verify(sig_bytes, m.payload_bytes())
         return True
-    except Exception:
+    except (InvalidSignature, ValueError, TypeError, AttributeError):
         return False
-

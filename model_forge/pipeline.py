@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import logging
 import os
@@ -19,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from . import heretic
 from .benchmarks import MAX_KL_DIVERGENCE, BenchmarkResults, run_synthetic_benchmarks
-from .manifest import ModelProvenanceManifest, sign_manifest
+from .manifest import ModelProvenanceManifest, sha256_of, sign_manifest
 from .modelfile import write_modelfile
 from .tier_selector import TierRecommendation, get_recommendation_for_tier
 
@@ -342,7 +341,8 @@ class ForgePipeline:
             )
         else:
             self._convert_to_gguf(decensored_dir, gguf_file, rec.target_quantization)
-        sha256 = hashlib.sha256(gguf_file.read_bytes()).hexdigest()
+        with gguf_file.open("rb") as fh:
+            sha256 = sha256_of(fh)
 
         # 4. Modelfile generation with JSON proposal system instruction
         write_modelfile(modelfile, gguf_filename=gguf_file.name, role="security")
@@ -358,7 +358,9 @@ class ForgePipeline:
             sha256=sha256,
         )
         signed = sign_manifest(manifest, self.private_key)
-        manifest_file.write_text(json.dumps(signed.to_dict(), indent=2), encoding="utf-8")
+        text = json.dumps(signed.to_dict(), indent=2)
+        manifest_file.write_text(text, encoding="utf-8")
+        (out / "manifest.json").write_text(text, encoding="utf-8")  # the name the hub reads
 
         return ForgeResult(
             model_id=model_id,

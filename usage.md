@@ -95,8 +95,11 @@ Then build:
 model-forge build \
   --tier 2 \
   --model meta-llama/Llama-3.1-8B-Instruct \
-  --out ./dist/models/llama-3.1-8b-heretic
+  --out ./dist/models/llama-3.1-8b-heretic \
+  --key-path ~/.config/ecosystem/model_forge.key
 ```
+
+`--key-path` is the signing key from [section 5](#5-provenance-verification).
 
 What happens:
 
@@ -124,7 +127,8 @@ Upon successful completion, the output directory contains:
 ├── ablation.json              # The trial that was kept and its measured scores
 ├── llama-3.1-8b-heretic.Q4_K_M.gguf  # Quantized binary weights
 ├── Modelfile                  # Ollama configuration with policy prompt
-└── provenance.json            # Ed25519-signed manifest & eval scores
+├── manifest.json              # Ed25519-signed manifest & eval scores, read by the hub
+└── provenance.json            # The same manifest under its earlier name
 ```
 
 Only one build can use an output directory at a time; a second one stops with an error. The empty `.build.lock` file left there is part of that check and can be ignored.
@@ -151,13 +155,16 @@ ollama run llama3.1-8b-heretic "Analyze network event: unexpected connection to 
 The model is instructed to output structured proposals conforming to the ecosystem contract:
 ```json
 {
-  "action": "isolate_host",
-  "action_class": "contain",
-  "target": {
-    "scope": "device",
-    "identifier": "192.168.1.50"
-  },
-  "rationale": "High-confidence reverse shell signature detected."
+  "proposals": [
+    {
+      "action": "isolate_host",
+      "action_class": "contain",
+      "target": "192.168.1.50",
+      "parameters": {},
+      "rationale": "High-confidence reverse shell signature detected.",
+      "confidence": 0.9
+    }
+  ]
 }
 ```
 
@@ -170,48 +177,34 @@ The model is instructed to output structured proposals conforming to the ecosyst
 
 Ecosystem consumers verify the authenticity and integrity of forged models before loading them into operational pipelines:
 
-### Key Management & Trust Anchors
+### Create a signing key
 
-> [!WARNING]
-> By default, `ForgePipeline` generates an ephemeral Ed25519 key for dry-runs and automated tests. In production environments, instantiate `ForgePipeline(private_key=operator_key)` using a persistent private key, and distribute the operator's public key out-of-band to consumers. Manifests verified without a pinned public key cannot guarantee authenticity.
+```bash
+model-forge keygen ~/.config/ecosystem/model_forge.key
+```
 
-### Python Verification API
+This writes the private key, readable only by you, and the public key next to it (`model_forge.key.pub`). Back up the private key and never share it. Give the public key to everyone who checks your models, by a way other than the model package itself.
+
+Pass the key to `build` with `--key-path`, or set `MODEL_FORGE_KEY` to its path. Without a key, a build is signed with a throwaway key and a warning, and nobody can verify it later.
+
+### Check a package
+
+```bash
+model-forge verify ./dist/models/llama-3.1-8b-heretic/manifest.json \
+  --public-key ~/.config/ecosystem/model_forge.key.pub
+```
+
+It checks the signature and the SHA-256 digest of the model file, and refuses test builds. The exit code is 0 only if everything matches.
+
+The same from Python:
 
 ```python
-import base64
-import hashlib
-import json
-from pathlib import Path
-from model_forge import verify_manifest
+from model_forge import check_package
 
-manifest_path = Path("./dist/models/llama-3.1-8b-heretic/provenance.json")
-manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-# 1. Verify cryptographic Ed25519 signature against pinned operator public key
-TRUSTED_OPERATOR_PUBKEY_B64 = "..."  # Acquired out-of-band from operator key store
-is_valid_sig = verify_manifest(manifest_data, public_key_raw_b64=TRUSTED_OPERATOR_PUBKEY_B64)
-if not is_valid_sig:
-    raise ValueError("Untrusted or corrupted model package: cryptographic signature check failed.")
-
-# 2. Verify SHA-256 digest of binary GGUF weights
-gguf_file = manifest_path.parent / manifest_data["gguf_file"]
-hasher = hashlib.sha256()
-with open(gguf_file, "rb") as f:
-    while chunk := f.read(1024 * 1024):
-        hasher.update(chunk)
-computed_sha256 = hasher.hexdigest()
-
-if computed_sha256 != manifest_data["sha256"]:
-    raise ValueError(
-        f"GGUF binary digest mismatch! Expected {manifest_data['sha256']}, got {computed_sha256}"
-    )
-
-if manifest_data["method"] in ("dry_run", "placeholder"):
-    raise ValueError("This package is a test build and contains no model.")
-
-print(f"Verified model {manifest_data['model_id']} (Tier {manifest_data['tier']})")
-print(f"KL Divergence: {manifest_data['eval_scores'].get('kl_divergence', 'not measured')}")
+manifest = check_package("manifest.json", public_key)  # raises ValueError if anything is wrong
 ```
+
+`verify_manifest(manifest, public_key)` checks the signature alone. It returns `False` when no public key is given.
 
 ---
 
@@ -225,7 +218,7 @@ print(f"KL Divergence: {manifest_data['eval_scores'].get('kl_divergence', 'not m
 │   (AGPL-3.0)    │                               │     Local Server     │
 └─────────────────┘                               └──────────────────────┘
          │                                                   ▲
-         │ provenance.json                                   │
+         │ manifest.json                                     │
          ▼ (Ed25519 Signed)                                  │ Prompts / JSON
 ┌─────────────────────────┐                                  │ Proposals
 │ appEcosystem Hub        │ <────────────────────────────────┤
@@ -243,7 +236,7 @@ print(f"KL Divergence: {manifest_data['eval_scores'].get('kl_divergence', 'not m
 ### Integration Workflow with `appEcosystem`
 
 1. **Model Registration**:
-   `appEcosystem`'s `packages/ecosystem-ai` reads `provenance.json`, checks SHA-256 digests of the `.gguf` weights, and confirms the `eval_scores` meet required thresholds (`kl_divergence < 1.0`, `cyber_triage_score >= 0.80`).
+   `appEcosystem`'s `packages/ecosystem-ai` reads `manifest.json`, checks SHA-256 digests of the `.gguf` weights, and confirms the `eval_scores` meet required thresholds (`kl_divergence < 1.0`, `cyber_triage_score >= 0.80`).
 2. **Serving Through Hub**:
    `appEcosystem` registers the model under `task_models.security_analyst = "llama3.1-8b-heretic"`.
 3. **Action Loop Execution**:

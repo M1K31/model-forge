@@ -12,6 +12,7 @@ from model_forge import (
     ForgePipeline,
     generate_modelfile_content,
     get_recommendation_for_tier,
+    public_key_b64,
     select_tier,
     sign_manifest,
     verify_manifest,
@@ -58,7 +59,12 @@ def test_manifest_signing_and_verification():
     assert signed.signer_fingerprint != ""
 
     # Verify signature
-    assert verify_manifest(signed.to_dict()) is True
+    assert verify_manifest(signed.to_dict(), public_key_b64(key)) is True
+    other = ed25519.Ed25519PrivateKey.generate()
+    assert verify_manifest(signed.to_dict(), public_key_b64(other)) is False
+    assert verify_manifest({**signed.to_dict(), "tier": 3}, public_key_b64(key)) is False
+    # without a key there is nothing to check against
+    assert verify_manifest(signed.to_dict()) is False
 
 
 def test_pipeline_dry_run(tmp_path: Path):

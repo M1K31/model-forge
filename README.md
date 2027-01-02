@@ -13,7 +13,7 @@
 - **Process Isolation Boundary**: `model-forge` invokes `heretic` exclusively as an external subprocess.
 - **Zero AGPL Ingestion in MIT Repos**: No code, module, or library from `model-forge` or `heretic` is ever imported into the MIT-licensed repositories (`appEcosystem`, `AegisSIEM`, `cyber-agents`, `AI-for-Survival`, `OpenEye`, `MagicMirror-Custom`).
 - **Inter-Process Artifacts Only**: Handoff between `model-forge` and the rest of the ecosystem occurs strictly via standard serialized artifacts: `.gguf` weights, Ollama `Modelfile` definitions, and signed JSON provenance manifests.
-- **Fail-Closed Policy Contract**: All generated Ollama models explicitly embed system prompts instructing the model to output structured JSON proposals only (`{action, action_class, target, rationale}`). Models are strictly prohibited from executing commands directly; every action must pass through the local `PolicyEngine`.
+- **Fail-Closed Policy Contract**: All generated Ollama models explicitly embed system prompts instructing the model to output structured JSON proposals only (`{action, action_class, target, parameters, rationale, confidence}`). Models are strictly prohibited from executing commands directly; every action must pass through the local `PolicyEngine`.
 
 ---
 
@@ -48,8 +48,8 @@
    - Quantizes FP16 weights to standard GGUF formats (`Q4_K_M`, `Q5_K_M`, `Q8_0`).
    - Formulates Ollama `Modelfile` embedding temperature limits and the JSON proposal contract.
 5. **Cryptographic Manifest Signing (`manifest.py`)**:
-   - Computes SHA-256 digests over all base weights, datasets, and output `.gguf` files.
-   - Signs the `ModelProvenanceManifest` with the operator's Ed25519 key.
+   - Computes the SHA-256 digest of the output `.gguf` file.
+   - Signs the manifest with the operator's Ed25519 key.
 
 ---
 
@@ -57,17 +57,21 @@
 
 ```bash
 # Display recommended model for the host hardware
-model-forge recommend --ram-gb 32 --has-gpu --gpu-vram-gb 16
+model-forge recommend --ram-gb 32 --has-gpu --vram-gb 16
+
+# Create a signing key (once)
+model-forge keygen ~/.config/ecosystem/model_forge.key
 
 # Run full pipeline for hardware tier T2
 model-forge build \
-  --tier T2 \
-  --base-model meta-llama/Llama-3.1-8B-Instruct \
-  --output-dir ./dist/models \
-  --key-path ~/.local/share/ecosystem/keystore/device_ed25519.key
+  --tier 2 \
+  --model meta-llama/Llama-3.1-8B-Instruct \
+  --out ./dist/models/llama-3.1-8b-heretic \
+  --key-path ~/.config/ecosystem/model_forge.key
 
-# Verify provenance of an existing model package
-model-forge verify ./dist/models/llama-3.1-8b-instruct-heretic.manifest.json
+# Check the signature and the model file of a package
+model-forge verify ./dist/models/llama-3.1-8b-heretic/manifest.json \
+  --public-key ~/.config/ecosystem/model_forge.key.pub
 ```
 
 ---
